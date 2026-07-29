@@ -1,28 +1,28 @@
-PROJECT      := ApolloDriver.xcodeproj
-SCHEME       := ApolloInstaller
-CONFIG       := Debug
-DERIVED_DATA := build
-APP          := $(DERIVED_DATA)/Build/Products/$(CONFIG)/ApolloInstaller.app
-APP_BIN      := $(APP)/Contents/MacOS/ApolloInstaller
+APP  := build/Build/Products/Debug/ApolloInstaller.app
+DEXT := $(APP)/Contents/Library/SystemExtensions/com.nazifi.apollodrv.driver.dext
+ID   := Apple Development: farzad nazifi (EQW6L9224X)
 
-.PHONY: gen build install uninstall clean
+.PHONY: gen build install uninstall clean verify
 
 gen:
 	xcodegen generate
 
 build: gen
-	xcodebuild \
-		-project $(PROJECT) \
-		-scheme $(SCHEME) \
-		-configuration $(CONFIG) \
-		-derivedDataPath $(DERIVED_DATA) \
-		build
+	xcodebuild -project ApolloDriver.xcodeproj -scheme ApolloInstaller \
+		-configuration Debug -derivedDataPath build \
+		CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+	codesign --force --sign '$(ID)' --entitlements Driver/ApolloDriver.entitlements --timestamp=none $(DEXT)
+	codesign --force --sign '$(ID)' --entitlements Installer/ApolloInstaller.entitlements --timestamp=none $(APP)
 
 install: build
-	$(APP_BIN)
+	$(APP)/Contents/MacOS/ApolloInstaller
 
 uninstall: build
-	$(APP_BIN) deactivate
+	$(APP)/Contents/MacOS/ApolloInstaller deactivate
 
 clean:
-	rm -rf $(DERIVED_DATA) $(PROJECT)
+	rm -rf build ApolloDriver.xcodeproj
+
+verify:
+	systemextensionsctl list | grep apollodrv
+	ioreg -n 'pci1a00,2' -r -d 2 | head -30

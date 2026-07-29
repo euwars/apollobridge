@@ -53,6 +53,7 @@ enum {
 uint64_t apolloDriverBarBase(ApolloDriver *drv);
 uint64_t apolloDriverBarLen(ApolloDriver *drv);
 uint32_t apolloDriverBarRead32(ApolloDriver *drv, uint32_t off);
+uint32_t apolloDriverSamplePos(ApolloDriver *drv);   // AX_SAMPLE_POS 0x2244
 bool     apolloDriverReadPciIds(ApolloDriver *drv, uint16_t *vendor,
                                 uint16_t *device, uint16_t *command);
 const char *apolloDriverAudioFailReason(ApolloDriver *drv);

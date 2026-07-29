@@ -2,6 +2,7 @@
 #define ApolloAudioDevice_h
 
 #include <DriverKit/OSSharedPtr.h>
+#include <DriverKit/IOTimerDispatchSource.iig>
 #include <AudioDriverKit/IOUserAudioDevice.iig>
 
 class ApolloDriver;
@@ -35,6 +36,11 @@ public:
 
     /*! Stash owning ApolloDriver for later hardware transport start/stop. */
     void SetApolloDriver(ApolloDriver * driver);
+
+    /*! 4 ms zero-timestamp polling timer. */
+    virtual void
+    TimerOccurred(OSAction * action,
+                  uint64_t time) TYPE(IOTimerDispatchSource::TimerOccurred);
 };
 
 #endif /* ApolloAudioDevice_h */

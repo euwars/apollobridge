@@ -99,6 +99,15 @@ apolloDriverBarRead32(ApolloDriver *drv, uint32_t off)
     return bar_read32(drv->ivars, off);
 }
 
+uint32_t
+apolloDriverSamplePos(ApolloDriver *drv)
+{
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return 0xFFFFFFFFu;
+    }
+    return bar_read32(drv->ivars, 0x2244u);
+}
+
 bool
 apolloDriverReadPciIds(ApolloDriver *drv, uint16_t *vendor,
                        uint16_t *device, uint16_t *command)

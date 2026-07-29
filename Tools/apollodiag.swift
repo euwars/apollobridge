@@ -124,6 +124,9 @@ struct ApolloDiag {
         UInt32, UInt32, UInt32, UInt32
     ) = (0, 0, 0, 0, 0, 0, 0, 0)
     var ringNonZeroFrames: UInt32 = 0
+    // Output volume / IO op diag (append at END — keep in sync with ApolloShared.h)
+    var volumeScaleQ15: UInt32 = 0
+    var ioOpWriteEndCount: UInt32 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -275,6 +278,8 @@ func main() {
         print("ringPeak[\(i)]=\(p)")
     }
     print("ringNonZeroFrames=\(diag.ringNonZeroFrames)")
+    print("volumeScaleQ15=\(diag.volumeScaleQ15)")
+    print("ioOpWriteEndCount=\(diag.ioOpWriteEndCount)")
 }
 
 main()

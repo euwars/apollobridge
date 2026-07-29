@@ -56,6 +56,9 @@ struct ApolloDiag {
     // Playback DMA ring sample stats (append at END)
     uint32_t ringPeak[8];
     uint32_t ringNonZeroFrames;
+    // Output volume / IO op diag (append at END)
+    uint32_t volumeScaleQ15;
+    uint32_t ioOpWriteEndCount;
 };
 
 // Audio timing counters (filled from ApolloAudioDevice ivars).
@@ -68,6 +71,8 @@ struct ApolloAudioCounters {
     uint32_t timerStartResult;
     uint64_t lastZtsSampleTime;
     uint64_t lastZtsHostTime;
+    uint32_t volumeScaleQ15;
+    uint32_t ioOpWriteEndCount;
 };
 
 enum {
@@ -95,3 +100,10 @@ void     apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out);
 void     apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,
                                uint32_t *nonZeroFrames);
 void     apolloDriverZeroRing(ApolloDriver *drv);
+// Playback ring CPU mapping: returns playBuf.cpu (or null); length via outLength.
+void    *apolloDriverRingCpu(ApolloDriver *drv, uint64_t *outLength);
+
+// Single-device owner for ApolloVolumeControl HandleChange* callbacks.
+class ApolloAudioDevice;
+void              apolloVolumeOwnerSet(ApolloAudioDevice *device);
+ApolloAudioDevice *apolloVolumeOwnerGet(void);

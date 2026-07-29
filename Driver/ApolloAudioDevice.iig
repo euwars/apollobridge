@@ -4,8 +4,10 @@
 #include <DriverKit/OSSharedPtr.h>
 #include <DriverKit/IOTimerDispatchSource.iig>
 #include <AudioDriverKit/IOUserAudioDevice.iig>
+#include "ApolloVolumeControl.iig"
 
 class ApolloDriver;
+class ApolloAudioDevice;
 
 /*!
  * Output-only IOUserAudioDevice for the Apollo Twin X DMA playback ring.
@@ -39,6 +41,10 @@ public:
 
     /*! Copy audio timing counters into out (ApolloAudioCounters *). */
     void CopyAudioCounters(void * out) LOCALONLY;
+
+    /*! Update cached linear gain from host volume change (dB or scalar). */
+    void ApplyVolumeDecibel(float dB) LOCALONLY;
+    void ApplyVolumeScalar(float scalar) LOCALONLY;
 
 private:
     kern_return_t StartTimers() LOCALONLY;

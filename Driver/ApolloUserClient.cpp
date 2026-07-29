@@ -161,6 +161,8 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
         diag->lastZtsSampleTime = ac.lastZtsSampleTime;
         diag->lastZtsHostTime   = ac.lastZtsHostTime;
         apolloDriverRingStats(drv, diag->ringPeak, &diag->ringNonZeroFrames);
+        diag->volumeScaleQ15    = ac.volumeScaleQ15;
+        diag->ioOpWriteEndCount = ac.ioOpWriteEndCount;
     }
 
     for (uint32_t i = 0; i < 128; i++) {

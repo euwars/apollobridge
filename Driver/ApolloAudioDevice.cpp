@@ -1,4 +1,5 @@
 #include <os/log.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 #include <DriverKit/IOLib.h>
@@ -6,14 +7,35 @@
 #include <DriverKit/IOTimerDispatchSource.h>
 #include <DriverKit/OSSharedPtr.h>
 #include <DriverKit/OSAction.h>
+#include <DriverKit/OSString.h>
 #include <DriverKit/DriverKit.h>
+#include <AudioDriverKit/AudioDriverKit.h>
 
 #include "ApolloAudioDevice.h"
 #include "ApolloShared.h"
 
+using namespace AudioDriverKit;
+
 static constexpr uint32_t kRingFrames = 8192;
+static constexpr uint32_t kRingChannels = 8;
 static constexpr uint32_t kSampleRate = 48000;
 static constexpr uint64_t kTimerIntervalNs = 5ull * 1000ull * 1000ull; // 5 ms
+static constexpr uint32_t kUnityScaleQ15 = 32768u;
+
+// Single-device owner for ApolloVolumeControl HandleChange* callbacks.
+static ApolloAudioDevice *sVolumeOwner = nullptr;
+
+void
+apolloVolumeOwnerSet(ApolloAudioDevice *device)
+{
+    sVolumeOwner = device;
+}
+
+ApolloAudioDevice *
+apolloVolumeOwnerGet(void)
+{
+    return sVolumeOwner;
+}
 
 struct ApolloAudioDevice_IVars
 {
@@ -35,6 +57,11 @@ struct ApolloAudioDevice_IVars
     uint32_t               timerStartResult;
     uint64_t               lastZtsSampleTime;
     uint64_t               lastZtsHostTime;
+    // Output volume (linear scale + Q15 for RT path)
+    OSSharedPtr<ApolloVolumeControl> volumeControl;
+    float                  volumeScale;      // default 1.0
+    uint32_t               volumeScaleQ15;   // volumeScale * 32768
+    uint32_t               ioOpWriteEndCount;
 };
 
 OSSharedPtr<ApolloAudioDevice>
@@ -71,6 +98,88 @@ ApolloAudioDevice::init(IOUserAudioDriver *in_driver,
     ivars = IONewZero(ApolloAudioDevice_IVars, 1);
     if (ivars == nullptr) {
         return false;
+    }
+
+    ivars->volumeScale = 1.0f;
+    ivars->volumeScaleQ15 = kUnityScaleQ15;
+
+    // Output volume control (macOS Sound / AMS slider) + RT gain on WriteEnd.
+    {
+        IOUserAudioLevelControlRange range = { -96.0f, 0.0f };
+        ivars->volumeControl = ApolloVolumeControl::Create(
+            in_driver,
+            true,
+            0.0f,
+            range,
+            IOUserAudioObjectPropertyElementMain,
+            IOUserAudioObjectPropertyScope::Output,
+            IOUserAudioClassID::VolumeControl);
+        if (ivars->volumeControl) {
+            OSSharedPtr<OSString> volName =
+                OSSharedPtr(OSString::withCString("Apollo Output Volume"), OSNoRetain);
+            if (volName) {
+                ivars->volumeControl->SetName(volName.get());
+            }
+            kern_return_t cret = AddControl(ivars->volumeControl.get());
+            if (cret != kIOReturnSuccess) {
+                os_log(OS_LOG_DEFAULT, "ApolloAudio: AddControl volume failed: 0x%x", cret);
+                ivars->volumeControl.reset();
+            } else {
+                apolloVolumeOwnerSet(this);
+            }
+        } else {
+            os_log(OS_LOG_DEFAULT, "ApolloAudio: volume control Create failed");
+        }
+
+        IOOperationHandler io_operation =
+            ^kern_return_t(IOUserAudioObjectID in_device,
+                           IOUserAudioIOOperation in_io_operation,
+                           uint32_t in_io_buffer_frame_size,
+                           uint64_t in_sample_time,
+                           uint64_t in_host_time)
+        {
+            (void)in_device;
+            (void)in_host_time;
+            if (in_io_operation != IOUserAudioIOOperationWriteEnd) {
+                return kIOReturnSuccess;
+            }
+            if (ivars == nullptr) {
+                return kIOReturnSuccess;
+            }
+            ivars->ioOpWriteEndCount++;
+
+            const uint32_t scaleQ15 = ivars->volumeScaleQ15;
+            if (scaleQ15 == kUnityScaleQ15) {
+                return kIOReturnSuccess;
+            }
+
+            uint64_t ringLen = 0;
+            void *cpu = apolloDriverRingCpu(ivars->apolloDriver, &ringLen);
+            if (cpu == nullptr) {
+                return kIOReturnSuccess;
+            }
+
+            int32_t *samples = static_cast<int32_t *>(cpu);
+            const uint32_t startFrame =
+                static_cast<uint32_t>(in_sample_time % static_cast<uint64_t>(kRingFrames));
+            const int32_t scale = static_cast<int32_t>(scaleQ15);
+
+            for (uint32_t f = 0; f < in_io_buffer_frame_size; f++) {
+                uint32_t frame = (startFrame + f) % kRingFrames;
+                int32_t *base = samples + static_cast<size_t>(frame) * kRingChannels;
+                for (uint32_t ch = 0; ch < kRingChannels; ch++) {
+                    int64_t tmp = (static_cast<int64_t>(base[ch]) * scale) >> 15;
+                    if (tmp > 2147483647LL) {
+                        tmp = 2147483647LL;
+                    } else if (tmp < -2147483648LL) {
+                        tmp = -2147483648LL;
+                    }
+                    base[ch] = static_cast<int32_t>(tmp);
+                }
+            }
+            return kIOReturnSuccess;
+        };
+        (void)this->SetIOOperationHandler(io_operation);
     }
 
     // Create timer once in init (Apple SimpleAudioDevice: GetWorkQueue + Create).
@@ -113,6 +222,9 @@ ApolloAudioDevice::init(IOUserAudioDriver *in_driver,
 void
 ApolloAudioDevice::free(void)
 {
+    if (apolloVolumeOwnerGet() == this) {
+        apolloVolumeOwnerSet(nullptr);
+    }
     if (ivars != nullptr) {
         if (ivars->timer != nullptr) {
             (void)ivars->timer->SetEnable(false);
@@ -123,6 +235,7 @@ ApolloAudioDevice::free(void)
             ivars->timerQueue->release();
             ivars->timerQueue = nullptr;
         }
+        ivars->volumeControl.reset();
     }
     IOSafeDeleteNULL(ivars, ApolloAudioDevice_IVars, 1);
     super::free();
@@ -213,6 +326,48 @@ ApolloAudioDevice::CopyAudioCounters(void *out)
     c->timerStartResult  = ivars->timerStartResult;
     c->lastZtsSampleTime = ivars->lastZtsSampleTime;
     c->lastZtsHostTime   = ivars->lastZtsHostTime;
+    c->volumeScaleQ15    = ivars->volumeScaleQ15;
+    c->ioOpWriteEndCount = ivars->ioOpWriteEndCount;
+}
+
+void
+ApolloAudioDevice::ApplyVolumeDecibel(float dB)
+{
+    if (ivars == nullptr) {
+        return;
+    }
+    double scale = pow(10.0, static_cast<double>(dB) / 20.0);
+    if (scale < 0.0) {
+        scale = 0.0;
+    } else if (scale > 1.0) {
+        scale = 1.0;
+    }
+    ivars->volumeScale = static_cast<float>(scale);
+    ivars->volumeScaleQ15 =
+        static_cast<uint32_t>(scale * static_cast<double>(kUnityScaleQ15) + 0.5);
+    if (scale >= 1.0) {
+        ivars->volumeScaleQ15 = kUnityScaleQ15;
+    }
+}
+
+void
+ApolloAudioDevice::ApplyVolumeScalar(float scalar)
+{
+    if (ivars == nullptr) {
+        return;
+    }
+    float s = scalar;
+    if (s < 0.0f) {
+        s = 0.0f;
+    } else if (s > 1.0f) {
+        s = 1.0f;
+    }
+    ivars->volumeScale = s;
+    ivars->volumeScaleQ15 =
+        static_cast<uint32_t>(static_cast<double>(s) * static_cast<double>(kUnityScaleQ15) + 0.5);
+    if (s >= 1.0f) {
+        ivars->volumeScaleQ15 = kUnityScaleQ15;
+    }
 }
 
 kern_return_t

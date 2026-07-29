@@ -1,0 +1,29 @@
+#ifndef ApolloVolumeControl_h
+#define ApolloVolumeControl_h
+
+#include <DriverKit/OSSharedPtr.h>
+#include <AudioDriverKit/IOUserAudioLevelControl.iig>
+
+class ApolloAudioDevice;
+
+/*!
+ * Volume control that updates ApolloAudioDevice linear gain on host changes.
+ * Subclass so HandleChangeDecibelValue / HandleChangeScalarValue can cache scale.
+ */
+class ApolloVolumeControl: public IOUserAudioLevelControl
+{
+public:
+    static OSSharedPtr<ApolloVolumeControl> Create(IOUserAudioDriver * in_driver,
+                                                   bool in_is_settable,
+                                                   float in_decibel_value,
+                                                   IOUserAudioLevelControlRange in_decibel_range,
+                                                   IOUserAudioObjectPropertyElement in_control_element,
+                                                   IOUserAudioObjectPropertyScope in_control_scope,
+                                                   IOUserAudioClassID in_control_class_id) LOCALONLY;
+
+    virtual kern_return_t HandleChangeDecibelValue(float in_decibel_value) override;
+
+    virtual kern_return_t HandleChangeScalarValue(float in_scalar_value) override;
+};
+
+#endif /* ApolloVolumeControl_h */

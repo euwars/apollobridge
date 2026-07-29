@@ -314,6 +314,21 @@ apolloDriverZeroRing(ApolloDriver *drv)
     memset(cpu, 0, drv->ivars->playBuf.length);
 }
 
+void *
+apolloDriverRingCpu(ApolloDriver *drv, uint64_t *outLength)
+{
+    if (outLength != nullptr) {
+        *outLength = 0;
+    }
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return nullptr;
+    }
+    if (outLength != nullptr) {
+        *outLength = drv->ivars->playBuf.length;
+    }
+    return drv->ivars->playBuf.cpu;
+}
+
 static void
 PublishProbeDict(ApolloDriver *self, OSDictionary *dict)
 {

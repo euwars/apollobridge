@@ -284,21 +284,23 @@ ApolloHW::connectDSPs(ApolloRing *cmdRings, uint32_t numDsps)
 
 kern_return_t
 ApolloHW::programSG(uint32_t tableBase, const uint64_t *pageAddrs,
-                    uint32_t count)
+                    uint32_t availableCount, uint32_t totalEntriesToWrite)
 {
     if (bar == nullptr) {
         return kIOReturnNoDevice;
     }
-    if (pageAddrs == nullptr || count == 0 || count > kMaxSgEntries) {
+    if (pageAddrs == nullptr || availableCount == 0 ||
+        totalEntriesToWrite == 0 || totalEntriesToWrite > kMaxSgEntries) {
         return kIOReturnBadArgument;
     }
 
     os_log(OS_LOG_DEFAULT,
-           "ApolloHW: programSG base=0x%x count=%u first=0x%llx",
-           tableBase, count, (unsigned long long)pageAddrs[0]);
+           "ApolloHW: programSG base=0x%x available=%u total=%u first=0x%llx",
+           tableBase, availableCount, totalEntriesToWrite,
+           (unsigned long long)pageAddrs[0]);
 
-    for (uint32_t i = 0; i < count; i++) {
-        uint64_t addr = pageAddrs[i];
+    for (uint32_t i = 0; i < totalEntriesToWrite; i++) {
+        uint64_t addr = pageAddrs[i % availableCount];
         wr(tableBase + i * 8,     (uint32_t)(addr & 0xFFFFFFFFu));
         wr(tableBase + i * 8 + 4, (uint32_t)(addr >> 32));
     }

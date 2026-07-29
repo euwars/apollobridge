@@ -111,7 +111,7 @@ struct ApolloHW {
     kern_return_t connectDSPs(ApolloRing *cmdRings, uint32_t numDsps);
 
     kern_return_t programSG(uint32_t tableBase, const uint64_t *pageAddrs,
-                            uint32_t count);
+                            uint32_t availableCount, uint32_t totalEntriesToWrite);
     kern_return_t enableDmaEngines(bool fwV2);
     kern_return_t resetDMA(bool fwV2);
     kern_return_t bootTransportStart(uint32_t rateIndex);

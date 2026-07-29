@@ -489,32 +489,40 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
 
     // --- 4. allocate capture ring (play already 4 MiB) ---
     strlcpy(ivars->audioFailReason, "bringup:4-recBuf", sizeof(ivars->audioFailReason));
-    if (ivars->playBuf.segCount < kSgPages) {
-        os_log(OS_LOG_DEFAULT, "ApolloDriver: playBuf segs=%u need %u",
-               ivars->playBuf.segCount, kSgPages);
+    if (ivars->playBuf.segCount < 1) {
+        os_log(OS_LOG_DEFAULT, "ApolloDriver: playBuf segs=%u need >= 1",
+               ivars->playBuf.segCount);
         strlcpy(ivars->audioFailReason, "bringup:4-playSegs-fail",
                 sizeof(ivars->audioFailReason));
         return;
     }
+    os_log(OS_LOG_DEFAULT, "ApolloDriver: playBuf segs=%u",
+           ivars->playBuf.segCount);
     ret = apolloDMAAlloc(ivars->pciDevice, kRingBytes, &ivars->recBuf);
-    if (ret != kIOReturnSuccess || ivars->recBuf.segCount < kSgPages) {
+    if (ret != kIOReturnSuccess || ivars->recBuf.segCount < 1) {
         os_log(OS_LOG_DEFAULT, "ApolloDriver: rec ring alloc failed: 0x%x segs=%u",
                ret, ivars->recBuf.segCount);
         snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
                  "rec:%s", gApolloDMALastError);
         return;
     }
+    os_log(OS_LOG_DEFAULT, "ApolloDriver: recBuf segs=%u",
+           ivars->recBuf.segCount);
     ivars->bringupStage = 4;
 
     // --- 5. programSG + enableDmaEngines ---
-    strlcpy(ivars->audioFailReason, "bringup:5-sg", sizeof(ivars->audioFailReason));
-    ret = hw.programSG(kRegPlaySgBase, ivars->playBuf.segAddrs, kSgPages);
+    snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
+             "bringup:5-sg play=%u rec=%u",
+             ivars->playBuf.segCount, ivars->recBuf.segCount);
+    ret = hw.programSG(kRegPlaySgBase, ivars->playBuf.segAddrs,
+                       ivars->playBuf.segCount, kSgPages);
     if (ret != kIOReturnSuccess) {
         strlcpy(ivars->audioFailReason, "bringup:5-playSG-fail",
                 sizeof(ivars->audioFailReason));
         return;
     }
-    ret = hw.programSG(kRegRecSgBase, ivars->recBuf.segAddrs, kSgPages);
+    ret = hw.programSG(kRegRecSgBase, ivars->recBuf.segAddrs,
+                       ivars->recBuf.segCount, kSgPages);
     if (ret != kIOReturnSuccess) {
         strlcpy(ivars->audioFailReason, "bringup:5-recSG-fail",
                 sizeof(ivars->audioFailReason));

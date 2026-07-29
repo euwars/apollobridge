@@ -94,3 +94,4 @@ uint32_t apolloDriverBankShift(ApolloDriver *drv);
 void     apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out);
 void     apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,
                                uint32_t *nonZeroFrames);
+void     apolloDriverZeroRing(ApolloDriver *drv);

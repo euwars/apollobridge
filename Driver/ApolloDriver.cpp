@@ -301,6 +301,19 @@ apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,
     }
 }
 
+void
+apolloDriverZeroRing(ApolloDriver *drv)
+{
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return;
+    }
+    void *cpu = drv->ivars->playBuf.cpu;
+    if (cpu == nullptr) {
+        return;
+    }
+    memset(cpu, 0, drv->ivars->playBuf.length);
+}
+
 static void
 PublishProbeDict(ApolloDriver *self, OSDictionary *dict)
 {

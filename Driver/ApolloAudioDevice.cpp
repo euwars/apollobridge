@@ -133,6 +133,10 @@ ApolloAudioDevice::StartIO(IOUserAudioStartStopFlags flags)
 {
     os_log(OS_LOG_DEFAULT, "ApolloAudio: StartIO");
 
+    if (ivars != nullptr && ivars->apolloDriver != nullptr) {
+        apolloDriverZeroRing(ivars->apolloDriver);
+    }
+
     // Never block: super first, then timer setup; no hardware polling.
     kern_return_t error = super::StartIO(flags);
 
@@ -173,7 +177,13 @@ ApolloAudioDevice::StopIO(IOUserAudioStartStopFlags flags)
 
     StopTimers();
 
-    return super::StopIO(flags);
+    kern_return_t error = super::StopIO(flags);
+
+    if (ivars != nullptr && ivars->apolloDriver != nullptr) {
+        apolloDriverZeroRing(ivars->apolloDriver);
+    }
+
+    return error;
 }
 
 void

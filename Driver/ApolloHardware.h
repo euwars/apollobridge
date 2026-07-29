@@ -35,13 +35,18 @@ static constexpr uint32_t kRegPlaySgBase  = 0x8000;
 static constexpr uint32_t kRegRecSgBase   = 0xA000;
 static constexpr uint32_t kRegNotifBase   = 0xC000;
 
-// notif(off) = 0xC000 + bankShift*4 + off
-static constexpr uint32_t kNotifOffConnectAck = 0x30;
-static constexpr uint32_t kNotifOffClockCfg   = 0x74;
+// notif(off) = 0xC000 + bankShift*4 + off  (bank-relative sub-offsets)
+static constexpr uint32_t kNotifOffReadback = 0x00;
+static constexpr uint32_t kNotifOffAceface  = 0x04;
+static constexpr uint32_t kNotifOffStatus   = 0x08; // connect-ack / status
+static constexpr uint32_t kNotifOffClockCfg = 0x4C;
 
 static constexpr uint32_t kDspBank0       = 0x2000;
+static constexpr uint32_t kDspBankStride  = 0x80;
+static constexpr uint32_t kDspBankHi0     = 0x5E00; // DSP 4..7
 static constexpr uint32_t kRingWritePtr   = 0x20;
 static constexpr uint32_t kRingDoorbell   = 0x24;
+static constexpr uint32_t kRingPosition   = 0x28;
 
 static constexpr uint32_t kDspCmdConnect  = 0x00230002;
 static constexpr uint32_t kDspCmdFinalize = 0x00100002;
@@ -69,6 +74,17 @@ static constexpr uint32_t kDevTwinX         = 0x23;
 static constexpr uint32_t kDevTwinXGen2     = 0x3A;
 static constexpr uint32_t kDefaultBankShift = 0x0A;
 static constexpr uint32_t kMaxSgEntries     = 1024;
+static constexpr uint32_t kMaxDsps          = 8;
+static constexpr uint32_t kPageBytes        = 4096;
+static constexpr uint32_t kRingEntriesPerPage = 256; // 4096/16
+
+// Host-memory DSP command ring (entries live in HOST pages, not BAR0).
+struct ApolloRing {
+    volatile uint32_t *pages[4];
+    uint64_t           pageAddrs[4];
+    uint32_t           numPages;
+    uint32_t           writePtr;
+};
 
 struct ApolloHW {
     volatile uint32_t *bar;
@@ -82,12 +98,26 @@ struct ApolloHW {
     void     wr(uint32_t off, uint32_t v);
     uint32_t notif(uint32_t off) const; // 0xC000 + bankShift*4 + off
 
+    static uint32_t dspBank(uint32_t dspIndex); // cmd-ring base for DSP i
+
     kern_return_t probeIdentity(uint32_t *devTypeOut, char serial[17]);
     kern_return_t detectBankShift(uint32_t *shiftOut);
-    kern_return_t resetDMA();
-    kern_return_t programSGTable(uint32_t tableBase, const uint64_t *pageAddrs,
-                                 uint32_t pageCount);
-    kern_return_t ringConnect();
+
+    kern_return_t ringProgram(uint32_t ringBase, ApolloRing *r);
+    kern_return_t ringPutEntry(ApolloRing *r, uint32_t w0, uint32_t w1,
+                               uint32_t w2, uint32_t w3);
+    void          ringDoorbell(uint32_t ringBase, ApolloRing *r);
+    uint32_t      ringPosition(uint32_t ringBase);
+    kern_return_t connectDSPs(ApolloRing *cmdRings, uint32_t numDsps);
+
+    kern_return_t programSG(uint32_t tableBase, const uint64_t *pageAddrs,
+                            uint32_t count);
+    kern_return_t enableDmaEngines(bool fwV2);
+    kern_return_t resetDMA(bool fwV2);
+    kern_return_t bootTransportStart(uint32_t rateIndex);
+    kern_return_t dmaResetPulse();
+    kern_return_t setClockAfterTransport(uint32_t rateIndex);
+
     kern_return_t prepareTransport(uint32_t rateIndex);
     kern_return_t startTransport();
     kern_return_t stopTransport();

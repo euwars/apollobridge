@@ -35,6 +35,42 @@ struct ApolloDiag {
         CChar, CChar, CChar, CChar, CChar,
         CChar, CChar, CChar, CChar, CChar
     ) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    // 128 CChar — mirrors ApolloDiag.audioFailReason[128]
+    var audioFailReason: (
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
+        CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar
+    ) = (
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    )
+    var audioDeviceCreated: UInt32 = 0
+    var audioStreamCreated: UInt32 = 0
+    // Bring-up diag (after existing fields) — keep in sync with ApolloShared.h
+    var samplePosA: UInt32 = 0
+    var samplePosB: UInt32 = 0
+    var numDsps: UInt32 = 0
+    var fwV2: UInt32 = 0
+    var bringupStage: UInt32 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -60,6 +96,18 @@ private func cString20(_ tuple: (
         let bytes = raw.bindMemory(to: CChar.self)
         var end = 0
         while end < 20 && bytes[end] != 0 {
+            end += 1
+        }
+        return String(bytes: bytes.prefix(end).map { UInt8(bitPattern: $0) }, encoding: .ascii) ?? ""
+    }
+}
+
+private func cString128<T>(_ tuple: T) -> String {
+    withUnsafeBytes(of: tuple) { raw in
+        let bytes = raw.bindMemory(to: CChar.self)
+        let limit = min(128, raw.count)
+        var end = 0
+        while end < limit && bytes[end] != 0 {
             end += 1
         }
         return String(bytes: bytes.prefix(end).map { UInt8(bitPattern: $0) }, encoding: .ascii) ?? ""
@@ -95,6 +143,18 @@ func main() {
         fail("IOConnectCallStructMethod(kApolloDiagGet) failed: 0x\(String(krCall, radix: 16))")
     }
 
+    print("structSize=\(outSize) expected=\(MemoryLayout<ApolloDiag>.stride)")
+    withUnsafeBytes(of: &diag) { raw in
+        var run = ""
+        var runs: [String] = []
+        for b in raw {
+            let c = Character(UnicodeScalar(b))
+            if b >= 32 && b < 127 { run.append(c) }
+            else { if run.count >= 4 { runs.append(run) }; run = "" }
+        }
+        if run.count >= 4 { runs.append(run) }
+        print("asciiRuns=\(runs)")
+    }
     print("barBase=0x\(String(diag.barBase, radix: 16))")
     print("barLen=0x\(String(diag.barLen, radix: 16))")
     print("vendorID=0x\(String(diag.vendorID, radix: 16))")
@@ -121,6 +181,15 @@ func main() {
         let c = i < clocks.count ? clocks[i] : 0
         print(String(format: "bankprobeClock[%02d]=0x%08x", i, c))
     }
+
+    print("audioFailReason=\(cString128(diag.audioFailReason))")
+    print("audioDeviceCreated=\(diag.audioDeviceCreated)")
+    print("audioStreamCreated=\(diag.audioStreamCreated)")
+    print("samplePosA=0x\(String(diag.samplePosA, radix: 16))")
+    print("samplePosB=0x\(String(diag.samplePosB, radix: 16))")
+    print("numDsps=\(diag.numDsps)")
+    print("fwV2=\(diag.fwV2)")
+    print("bringupStage=\(diag.bringupStage)")
 }
 
 main()

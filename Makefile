@@ -30,5 +30,6 @@ verify:
 diag:
 	mkdir -p build
 	swiftc -framework IOKit -o build/apollodiag Tools/apollodiag.swift
+	codesign --force --sign '$(ID)' --entitlements Tools/apollodiag.entitlements --timestamp=none build/apollodiag
 	build/apollodiag
 

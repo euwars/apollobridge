@@ -22,8 +22,9 @@ static constexpr uint32_t kRegAxFrameCtr  = 0x2254;
 static constexpr uint32_t kRegSeqWr       = 0x3808;
 static constexpr uint32_t kRegSeqRd       = 0x380C;
 static constexpr uint32_t kRegNotifBase   = 0xC000;
-static constexpr uint32_t kNotifOffStatus = 0x30;
-static constexpr uint32_t kNotifOffClock  = 0x74;
+// Bank-relative notif sub-offsets (see PORTING-NOTES / ApolloHardware.h)
+static constexpr uint32_t kNotifOffStatus = 0x08;
+static constexpr uint32_t kNotifOffClock  = 0x4C;
 
 struct ApolloUserClient_IVars
 {
@@ -131,6 +132,20 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
             apolloDriverBarRead32(drv, kRegNotifBase + shift * 4 + kNotifOffStatus);
         diag->bankProbeClock[shift] =
             apolloDriverBarRead32(drv, kRegNotifBase + shift * 4 + kNotifOffClock);
+    }
+
+    {
+        const char *reason = apolloDriverAudioFailReason(drv);
+        uint32_t flags = apolloDriverAudioFlags(drv);
+        if (reason != nullptr) {
+            strlcpy(diag->audioFailReason, reason, sizeof(diag->audioFailReason));
+        }
+        diag->audioDeviceCreated = (flags & 1u) ? 1u : 0u;
+        diag->audioStreamCreated = (flags & 2u) ? 1u : 0u;
+        apolloDriverGetBringupDiag(drv,
+                                   &diag->samplePosA, &diag->samplePosB,
+                                   &diag->numDsps, &diag->fwV2,
+                                   &diag->bringupStage);
     }
 
     return kIOReturnSuccess;

@@ -27,6 +27,15 @@ struct ApolloDiag {
     uint32_t bankProbeStatus[16];
     uint32_t bankProbeClock[16];
     char     serial[20];
+    char     audioFailReason[128];
+    uint32_t audioDeviceCreated;   // 1 if AddObject succeeded, else 0
+    uint32_t audioStreamCreated;   // 1 if the output stream was created and added
+    // Bring-up diag (after existing fields)
+    uint32_t samplePosA;
+    uint32_t samplePosB;
+    uint32_t numDsps;
+    uint32_t fwV2;
+    uint32_t bringupStage;         // last completed step 1..10
 };
 
 enum {
@@ -38,3 +47,9 @@ uint64_t apolloDriverBarLen(ApolloDriver *drv);
 uint32_t apolloDriverBarRead32(ApolloDriver *drv, uint32_t off);
 bool     apolloDriverReadPciIds(ApolloDriver *drv, uint16_t *vendor,
                                 uint16_t *device, uint16_t *command);
+const char *apolloDriverAudioFailReason(ApolloDriver *drv);
+uint32_t apolloDriverAudioFlags(ApolloDriver *drv);   // bit0 deviceCreated, bit1 streamCreated
+void     apolloDriverGetBringupDiag(ApolloDriver *drv,
+                                    uint32_t *samplePosA, uint32_t *samplePosB,
+                                    uint32_t *numDsps, uint32_t *fwV2,
+                                    uint32_t *bringupStage);

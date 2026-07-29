@@ -32,6 +32,15 @@ ApolloHW::notif(uint32_t off) const
     return kRegNotifBase + bankShift * 4 + off;
 }
 
+uint32_t
+ApolloHW::dspBank(uint32_t dspIndex)
+{
+    if (dspIndex < 4) {
+        return kDspBank0 + dspIndex * kDspBankStride;
+    }
+    return kDspBankHi0 + (dspIndex - 4) * kDspBankStride;
+}
+
 kern_return_t
 ApolloHW::probeIdentity(uint32_t *devTypeOut, char serial[17])
 {
@@ -90,14 +99,14 @@ ApolloHW::detectBankShift(uint32_t *shiftOut)
     }
 
     for (uint32_t shift = 0; shift < 16; shift++) {
-        uint32_t v30 = rd(kRegNotifBase + shift * 4 + kNotifOffConnectAck);
-        uint32_t v74 = rd(kRegNotifBase + shift * 4 + kNotifOffClockCfg);
-        bool ok = (v30 != 0u && v30 != 0xFFFFFFFFu) &&
-                  (v74 != 0u && v74 != 0xFFFFFFFFu);
+        uint32_t vStat = rd(kRegNotifBase + shift * 4 + kNotifOffStatus);
+        uint32_t vClk  = rd(kRegNotifBase + shift * 4 + kNotifOffClockCfg);
+        bool ok = (vStat != 0u && vStat != 0xFFFFFFFFu) &&
+                  (vClk  != 0u && vClk  != 0xFFFFFFFFu);
 
         os_log(OS_LOG_DEFAULT,
-               "ApolloHW: bankprobe shift=%u off30=0x%08x off74=0x%08x %s",
-               shift, v30, v74, ok ? "plausible" : "skip");
+               "ApolloHW: bankprobe shift=%u status=0x%08x clock=0x%08x %s",
+               shift, vStat, vClk, ok ? "plausible" : "skip");
 
         if (ok && !found) {
             best = shift;
@@ -119,101 +128,369 @@ ApolloHW::detectBankShift(uint32_t *shiftOut)
     return kIOReturnSuccess;
 }
 
+// HOST-memory ring: program page addrs into BAR ring regs; never DOORBELL=0.
 kern_return_t
-ApolloHW::resetDMA()
+ApolloHW::ringProgram(uint32_t ringBase, ApolloRing *r)
 {
-    uint32_t val, valClean, valReset;
-    bool v2;
-
-    if (bar == nullptr) {
+    if (bar == nullptr || r == nullptr) {
         return kIOReturnNoDevice;
     }
-
-    v2  = ((int32_t)rd(kRegFpgaRev) < 0); // bit31 set ⇒ v2
-    val = rd(kRegDmaCtrl);
-    os_log(OS_LOG_DEFAULT, "ApolloHW: resetDMA before=0x%08x v2=%d", val, (int)v2);
-
-    if (v2) {
-        valClean = (val & ~kDmaResetV2Clr) | 0x1;
-        valReset = valClean | kDmaResetV2Mask;
-    } else {
-        valClean = (val & ~kDmaResetV1Clr) | 0x1;
-        valReset = valClean | kDmaResetV1Mask;
+    if (r->numPages == 0 || r->numPages > 4) {
+        return kIOReturnBadArgument;
     }
 
-    wr(kRegDmaCtrl, valReset); // assert strobes [16:9]
-    wr(kRegDmaCtrl, valClean); // deassert
-    (void)rd(kRegDmaCtrl);
-
-    wr(kRegIsr, 0xFFFFFFFFu);
-    if (v2) {
-        wr(kRegIsrHi, 0xFFFFFFFFu);
+    for (uint32_t i = 0; i < 4; i++) {
+        uint64_t addr = (i < r->numPages) ? r->pageAddrs[i] : 0;
+        wr(ringBase + i * 8,     (uint32_t)(addr & 0xFFFFFFFFu));
+        wr(ringBase + i * 8 + 4, (uint32_t)(addr >> 32));
     }
 
-    IOSleep(50); // settle after DMA reset pulses
+    // WRITE_PTR=0 ONLY — never write DOORBELL=0 (wedges the FPGA).
+    wr(ringBase + kRingWritePtr, 0);
+    r->writePtr = 0;
 
-    os_log(OS_LOG_DEFAULT, "ApolloHW: resetDMA after=0x%08x", rd(kRegDmaCtrl));
+    // Read back page addrs to verify, then zero the host pages.
+    for (uint32_t i = 0; i < 4; i++) {
+        uint32_t lo = rd(ringBase + i * 8);
+        uint32_t hi = rd(ringBase + i * 8 + 4);
+        if (lo == 0xFFFFFFFFu || hi == 0xFFFFFFFFu) {
+            os_log(OS_LOG_DEFAULT, "ApolloHW: ringProgram link-lost @0x%x",
+                   ringBase);
+            return kIOReturnNoDevice;
+        }
+        uint64_t expect = (i < r->numPages) ? r->pageAddrs[i] : 0;
+        uint64_t got = ((uint64_t)hi << 32) | lo;
+        if (got != expect) {
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloHW: ringProgram page%u mismatch got=0x%llx exp=0x%llx",
+                   i, (unsigned long long)got, (unsigned long long)expect);
+        }
+    }
+
+    for (uint32_t i = 0; i < r->numPages; i++) {
+        if (r->pages[i] != nullptr) {
+            memset((void *)r->pages[i], 0, kPageBytes);
+        }
+    }
+
+    os_log(OS_LOG_DEFAULT, "ApolloHW: ringProgram base=0x%x pages=%u",
+           ringBase, r->numPages);
     return kIOReturnSuccess;
 }
 
 kern_return_t
-ApolloHW::programSGTable(uint32_t tableBase, const uint64_t *pageAddrs,
-                         uint32_t pageCount)
+ApolloHW::ringPutEntry(ApolloRing *r, uint32_t w0, uint32_t w1,
+                       uint32_t w2, uint32_t w3)
+{
+    uint32_t pageIdx, slot;
+    volatile uint32_t *entry;
+
+    if (r == nullptr || r->numPages == 0) {
+        return kIOReturnBadArgument;
+    }
+
+    pageIdx = r->writePtr / kRingEntriesPerPage;
+    slot    = r->writePtr % kRingEntriesPerPage;
+    if (pageIdx >= r->numPages || r->pages[pageIdx] == nullptr) {
+        os_log(OS_LOG_DEFAULT, "ApolloHW: ringPutEntry: wp=%u out of range",
+               r->writePtr);
+        return kIOReturnOverrun;
+    }
+
+    entry = r->pages[pageIdx] + slot * 4; // 16 bytes = 4 uint32s
+    entry[0] = w0;
+    entry[1] = w1;
+    entry[2] = w2;
+    entry[3] = w3;
+    (void)entry[0]; // fence host write before doorbell
+    r->writePtr++;
+    return kIOReturnSuccess;
+}
+
+// Order mandatory: DOORBELL (+0x24) then WRITE_PTR (+0x20).
+void
+ApolloHW::ringDoorbell(uint32_t ringBase, ApolloRing *r)
+{
+    if (bar == nullptr || r == nullptr) {
+        return;
+    }
+    wr(ringBase + kRingDoorbell, r->writePtr);
+    wr(ringBase + kRingWritePtr, r->writePtr);
+}
+
+uint32_t
+ApolloHW::ringPosition(uint32_t ringBase)
+{
+    return rd(ringBase + kRingPosition);
+}
+
+kern_return_t
+ApolloHW::connectDSPs(ApolloRing *cmdRings, uint32_t numDsps)
+{
+    kern_return_t ret;
+    uint32_t pos;
+
+    if (bar == nullptr || cmdRings == nullptr || numDsps == 0 ||
+        numDsps > kMaxDsps) {
+        return kIOReturnBadArgument;
+    }
+
+    // Phase 1: CONNECT on every DSP cmd ring.
+    for (uint32_t i = 0; i < numDsps; i++) {
+        uint32_t base = dspBank(i);
+        ret = ringProgram(base, &cmdRings[i]);
+        if (ret != kIOReturnSuccess) {
+            return ret;
+        }
+        ret = ringPutEntry(&cmdRings[i], kDspCmdConnect, 1, 0, 0);
+        if (ret != kIOReturnSuccess) {
+            return ret;
+        }
+        ringDoorbell(base, &cmdRings[i]);
+        IOSleep(8);
+        pos = ringPosition(base);
+        if (pos == 0xFFFFFFFFu) {
+            return kIOReturnNoDevice;
+        }
+        os_log(OS_LOG_DEFAULT,
+               "ApolloHW: connectDSP[%u] CONNECT pos=%u (expect 1)", i, pos);
+    }
+
+    IOSleep(2);
+
+    // Phase 2: FINALIZE on DSP0 only.
+    {
+        uint32_t base = dspBank(0);
+        ret = ringProgram(base, &cmdRings[0]);
+        if (ret != kIOReturnSuccess) {
+            return ret;
+        }
+        ret = ringPutEntry(&cmdRings[0], kDspCmdFinalize, 0, 0, 0);
+        if (ret != kIOReturnSuccess) {
+            return ret;
+        }
+        ringDoorbell(base, &cmdRings[0]);
+        IOSleep(8);
+        pos = ringPosition(base);
+        if (pos == 0xFFFFFFFFu) {
+            return kIOReturnNoDevice;
+        }
+        os_log(OS_LOG_DEFAULT,
+               "ApolloHW: connectDSP[0] FINALIZE pos=%u (expect 1)", pos);
+    }
+
+    return kIOReturnSuccess;
+}
+
+kern_return_t
+ApolloHW::programSG(uint32_t tableBase, const uint64_t *pageAddrs,
+                    uint32_t count)
 {
     if (bar == nullptr) {
         return kIOReturnNoDevice;
     }
-    if (pageAddrs == nullptr || pageCount == 0 || pageCount > kMaxSgEntries) {
+    if (pageAddrs == nullptr || count == 0 || count > kMaxSgEntries) {
         return kIOReturnBadArgument;
     }
 
     os_log(OS_LOG_DEFAULT,
-           "ApolloHW: programSGTable base=0x%x pages=%u first=0x%llx",
-           tableBase, pageCount, (unsigned long long)pageAddrs[0]);
+           "ApolloHW: programSG base=0x%x count=%u first=0x%llx",
+           tableBase, count, (unsigned long long)pageAddrs[0]);
 
-    for (uint32_t i = 0; i < pageCount; i++) {
+    for (uint32_t i = 0; i < count; i++) {
         uint64_t addr = pageAddrs[i];
-        if ((addr >> 32) != 0) {
-            os_log(OS_LOG_DEFAULT,
-                   "ApolloHW: programSGTable page %u exceeds 32-bit DMA", i);
-            return kIOReturnDMAError;
-        }
         wr(tableBase + i * 8,     (uint32_t)(addr & 0xFFFFFFFFu));
         wr(tableBase + i * 8 + 4, (uint32_t)(addr >> 32));
     }
     return kIOReturnSuccess;
 }
 
-// Mandatory order: entries → DOORBELL (+0x24) → THEN WRITE_PTR (+0x20).
-static void
-ringSubmit(ApolloHW *hw, uint32_t bank, uint32_t cmd, uint32_t param,
-           uint32_t writePtr)
-{
-    hw->wr(bank + 0x00, cmd);
-    hw->wr(bank + 0x04, param);
-    hw->wr(bank + 0x08, 0);
-    hw->wr(bank + 0x0C, 0);
-    (void)hw->rd(bank + 0x00); // fence
-    hw->wr(bank + kRingDoorbell, writePtr);
-    hw->wr(bank + kRingWritePtr, writePtr);
-}
-
 kern_return_t
-ApolloHW::ringConnect()
+ApolloHW::enableDmaEngines(bool fwV2)
 {
+    uint32_t dma;
+
     if (bar == nullptr) {
         return kIOReturnNoDevice;
     }
 
-    os_log(OS_LOG_DEFAULT, "ApolloHW: ringConnect CONNECT+FINALIZE @0x%04x",
-           kDspBank0);
+    dma = rd(kRegDmaCtrl);
+    if (dma == 0xFFFFFFFFu) {
+        return kIOReturnNoDevice;
+    }
+    if (fwV2) {
+        wr(kRegDmaCtrl, (dma | 0x1FFu) & ~0x1FE00u);
+    } else {
+        wr(kRegDmaCtrl, (dma | 0x1Fu) & ~0x1E00u);
+    }
+    os_log(OS_LOG_DEFAULT, "ApolloHW: enableDmaEngines before=0x%08x after=0x%08x v2=%d",
+           dma, rd(kRegDmaCtrl), (int)fwV2);
+    return kIOReturnSuccess;
+}
 
-    ringSubmit(this, kDspBank0, kDspCmdConnect, 1, 1);
-    IOSleep(5);
-    ringSubmit(this, kDspBank0, kDspCmdFinalize, 0, 1);
-    IOSleep(5);
+kern_return_t
+ApolloHW::resetDMA(bool fwV2)
+{
+    uint32_t val, clean, reset;
 
-    os_log(OS_LOG_DEFAULT, "ApolloHW: ringConnect done");
+    if (bar == nullptr) {
+        return kIOReturnNoDevice;
+    }
+
+    val = rd(kRegDmaCtrl);
+    if (val == 0xFFFFFFFFu) {
+        return kIOReturnNoDevice;
+    }
+    os_log(OS_LOG_DEFAULT, "ApolloHW: resetDMA before=0x%08x v2=%d", val, (int)fwV2);
+
+    clean = (val & ~0x1FFFEu) | 1u;
+    reset = clean | 0x1FE00u;
+    wr(kRegDmaCtrl, reset);
+    wr(kRegDmaCtrl, clean);
+    (void)rd(kRegDmaCtrl);
+
+    wr(kRegIsr, 0xFFFFFFFFu);
+    if (fwV2) {
+        wr(kRegIsrHi, 0xFFFFFFFFu);
+    }
+
+    os_log(OS_LOG_DEFAULT, "ApolloHW: resetDMA after=0x%08x", rd(kRegDmaCtrl));
+    return kIOReturnSuccess;
+}
+
+// boot_transport_start exact order (PORTING-NOTES).
+kern_return_t
+ApolloHW::bootTransportStart(uint32_t rateIndex)
+{
+    uint32_t frames, blockSize, posOffset, fence, frameCtr;
+
+    if (bar == nullptr) {
+        return kIOReturnNoDevice;
+    }
+    if (playCh == 0 || recCh == 0) {
+        return kIOReturnBadArgument;
+    }
+
+    frames = ringFrames != 0 ? ringFrames : 8192;
+    os_log(OS_LOG_DEFAULT,
+           "ApolloHW: bootTransportStart rateIdx=%u play=%u rec=%u frames=%u",
+           rateIndex, playCh, recCh, frames);
+
+    // BUF_SIZE → DMA_BLKSZ → SAMPLE_POS=0 → AX_CONTROL=0 → FRAME_CFG
+    wr(kRegAxBufSize, frames - 1);
+    blockSize = ((frames - 1) * playCh) >> 10;
+    wr(kRegAxDmaBlksz, blockSize);
+    wr(kRegAxSamplePos, 0);
+    wr(kRegAxControl, 0);
+
+    if (rateIndex <= 2) {
+        posOffset = 0x08;
+    } else if (rateIndex <= 4) {
+        posOffset = 0x10;
+    } else {
+        posOffset = 0x20;
+    }
+    wr(kRegAxFrameCfg, posOffset);
+
+    // PLAY_CH → REC_CH → P2P_ROUTE
+    wr(kRegAxPlayCh, playCh);
+    wr(kRegAxRecCh, recCh);
+    wr(kRegAxP2pRoute, 0x100u | (playCh - 1));
+
+    // ARM (AX_CONTROL=1) → fence 0x22C0 → sleep → START (0x20F)
+    wr(kRegAxControl, kAxCtrlDmaEn);
+    fence = rd(kRegAxFence);
+    if (fence == 0xFFFFFFFFu) {
+        return kIOReturnNoDevice;
+    }
+    IOSleep(2);
+    wr(kRegAxControl, kAxCtrlStartExt);
+
+    // Poll FRAME_CTR up to 10 times with IOSleep(2) until non-zero.
+    frameCtr = 0;
+    for (uint32_t i = 0; i < 10; i++) {
+        frameCtr = rd(kRegAxFrameCtr);
+        if (frameCtr == 0xFFFFFFFFu) {
+            return kIOReturnNoDevice;
+        }
+        if (frameCtr != 0) {
+            break;
+        }
+        IOSleep(2);
+    }
+    if (frameCtr == 0) {
+        os_log(OS_LOG_DEFAULT, "ApolloHW: bootTransportStart FRAME_CTR timeout");
+        return kIOReturnTimeout;
+    }
+
+    os_log(OS_LOG_DEFAULT,
+           "ApolloHW: bootTransportStart ok FRAME_CTR=0x%08x BLKSZ=%u",
+           frameCtr, blockSize);
+    return kIOReturnSuccess;
+}
+
+kern_return_t
+ApolloHW::dmaResetPulse()
+{
+    uint32_t dma;
+
+    if (bar == nullptr) {
+        return kIOReturnNoDevice;
+    }
+
+    dma = rd(kRegDmaCtrl);
+    if (dma == 0xFFFFFFFFu) {
+        return kIOReturnNoDevice;
+    }
+    wr(kRegDmaCtrl, dma | 0x1FE00u);
+    wr(kRegDmaCtrl, dma);
+    (void)rd(kRegDmaCtrl);
+    IOSleep(50);
+
+    os_log(OS_LOG_DEFAULT, "ApolloHW: dmaResetPulse done dma=0x%08x",
+           rd(kRegDmaCtrl));
+    return kIOReturnSuccess;
+}
+
+kern_return_t
+ApolloHW::setClockAfterTransport(uint32_t rateIndex)
+{
+    uint32_t clockConfig, status, elapsed;
+
+    if (bar == nullptr) {
+        return kIOReturnNoDevice;
+    }
+    if (rateIndex < 1 || rateIndex > 6) {
+        return kIOReturnBadArgument;
+    }
+
+    clockConfig = (rateIndex << 8) | kClockSourceInternal;
+    os_log(OS_LOG_DEFAULT, "ApolloHW: setClockAfterTransport rateIdx=%u cfg=0x%08x",
+           rateIndex, clockConfig);
+
+    wr(notif(kNotifOffClockCfg), clockConfig);
+    wr(kRegAxConnect, kAxClockDoorbell);
+
+    status = 0;
+    for (elapsed = 0; elapsed < 2000; elapsed += 10) {
+        status = rd(notif(kNotifOffStatus));
+        if (status == 0xFFFFFFFFu) {
+            return kIOReturnNoDevice;
+        }
+        if (status & (kNotifBitSrate | kNotifBitTransport | kNotifBitEvent)) {
+            break;
+        }
+        IOSleep(10);
+    }
+
+    if ((status & (kNotifBitSrate | kNotifBitTransport | kNotifBitEvent)) == 0) {
+        os_log(OS_LOG_DEFAULT, "ApolloHW: setClockAfterTransport timeout status=0x%08x",
+               status);
+        return kIOReturnTimeout;
+    }
+
+    os_log(OS_LOG_DEFAULT, "ApolloHW: setClockAfterTransport ack=0x%08x after %u ms",
+           status, elapsed);
     return kIOReturnSuccess;
 }
 
@@ -350,43 +627,7 @@ ApolloHW::stopTransport()
 kern_return_t
 ApolloHW::setClock(uint32_t rateIndex)
 {
-    uint32_t clockConfig, status, elapsed;
-
-    if (bar == nullptr) {
-        return kIOReturnNoDevice;
-    }
-    if (rateIndex < 1 || rateIndex > 6) {
-        return kIOReturnBadArgument;
-    }
-
-    clockConfig = kClockSourceInternal | (rateIndex << 8);
-    os_log(OS_LOG_DEFAULT, "ApolloHW: setClock rateIdx=%u config=0x%08x",
-           rateIndex, clockConfig);
-
-    wr(notif(kNotifOffClockCfg), clockConfig);
-    wr(kRegAxConnect, kAxClockDoorbell);
-
-    status = 0;
-    for (elapsed = 0; elapsed < 2000; elapsed += 10) {
-        status = rd(notif(kNotifOffConnectAck));
-        if (status == 0xFFFFFFFFu) {
-            return kIOReturnNoDevice;
-        }
-        if (status & (kNotifBitSrate | kNotifBitTransport | kNotifBitEvent)) {
-            break;
-        }
-        IOSleep(10);
-    }
-
-    if ((status & (kNotifBitSrate | kNotifBitTransport | kNotifBitEvent)) == 0) {
-        os_log(OS_LOG_DEFAULT, "ApolloHW: setClock timeout status=0x%08x",
-               status);
-        return kIOReturnTimeout;
-    }
-
-    os_log(OS_LOG_DEFAULT, "ApolloHW: setClock ack=0x%08x after %u ms",
-           status, elapsed);
-    return kIOReturnSuccess;
+    return setClockAfterTransport(rateIndex);
 }
 
 uint32_t

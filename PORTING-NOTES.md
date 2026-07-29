@@ -250,3 +250,63 @@ mask==0 ⇒ preserved. **Never write setting[2]** (monitor core) during init.
 - Danger inherited from Linux notes: register churn against a wedged transport
   hard-freezes the TB link (no panic, just death). Guard: if SAMPLE_POS frozen
   across N prepares, stop and require device power cycle.
+
+---
+
+# WORKING DRIVER — findings that made it play (2026-07-29)
+
+Verified end-to-end: `audiotest check --out "Apollo" --dur 15` → **PASS**,
+997.00 Hz detected, SNR 22 dB, zero dropouts/glitches/gaps/overloads.
+Round-trip latency 5.98 ms.
+
+## Twin X differs from the Linux driver's assumptions
+
+1. **ACEFACE is REQUIRED on Twin X.** The Linux bitmask says type 0x23 uses the
+   ring-connect path and skips ACEFACE. That is wrong for this unit: without the
+   handshake the DSP ring POSITION registers stay 0 and nothing streams. With it,
+   `acefaceStatus` returns BIT(21) and DMA runs. Linux even documents the symptom
+   ("ring engine appears gated behind the ACEFACE handshake") but gates the code
+   off for this model.
+2. **Bank shift 0x0A is correct for Twin X**, not just x4. Confirmed by reading
+   BAR0 0xC000 = 0x0000000A and 0xC004 = 0x0000005F (95 = readback word count)
+   directly out of the device before writing anything.
+3. **Model detection**: this unit's PCI subsystem is 0x0019 (absent from the Linux
+   table) and its serial digits 5-8 are "2024", which that table maps to Apollo
+   *Solo*. Trust `EXT_CAPS 0x2234` bits[15:8] (= 2 DSPs) and the subsystem ID.
+
+## macOS/DriverKit specifics with no Linux analogue
+
+4. **`PrepareForDMA` carries at most 32 segments per call** — the header declares
+   `IOAddressSegment segments[32]`. Any larger capacity returns
+   `kIOReturnOverrun` no matter the buffer size. Map in <=32-segment chunks.
+5. DMA must be constrained to 32-bit addresses (FPGA truncates), and the DART on
+   this machine maps in 16 KiB pages.
+6. **dext packaging**: `CFBundlePackageType` must be `DEXT`, the personality needs
+   `IOPCITunnelCompatible=true` for Thunderbolt-tunnelled PCI, and the binary must
+   be **arm64e** — an arm64 dext stages, activates, reports success, and silently
+   never launches.
+7. **IIG rules** (cost several build cycles): do not mark the class `LOCALONLY`, or
+   TYPE() methods get no dispatch and the class stays abstract. Static factories and
+   non-virtual helpers must be `LOCALONLY`. Name the timer handler something other
+   than `TimerOccurred` (Apple uses `ZtsTimerOccurred`) and implement `<name>_Impl`.
+8. `SetProperties` cannot publish registry properties from a dext — the header says
+   it fails by default. Use an `IOUserClient` + CLI for driver telemetry.
+
+## The bug that caused all the audio glitches
+
+9. **Timestamp aliasing.** The ZTS timer originally fired once per ring period
+   (8192 frames = 170 ms) — the same rate the hardware position wraps. Sampling a
+   wrapping counter at its own wrap rate misses/double-counts wraps, so published
+   sample times jumped by more than a full ring (tester saw +11131 frames) and
+   CoreAudio wrote at wrong offsets: 29 phase glitches, dropouts, overloads.
+   Fix: sample `AX_SAMPLE_POS` every **5 ms** (~34x oversampling), count wraps from
+   position decreases, and publish exactly **one** zero timestamp per wrap with the
+   host time smoothed by a single-pole DLL (coefficient 1/16) anchored to the
+   hardware clock. Result: all stutter counters went to zero.
+
+## Physical/system notes
+- macOS auto-selects the Apollo as default output once published; system audio
+  follows it.
+- coreaudiod holds an `IOUserAudioDriverUserClient` on the dext and pins the old
+  copy, so in-place upgrades wedge in "terminating for upgrade". Reliable reload =
+  kill coreaudiod, `systemextensionsctl uninstall`, then activate.

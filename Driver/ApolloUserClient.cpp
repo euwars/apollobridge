@@ -148,6 +148,17 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
                                    &diag->bringupStage);
     }
 
+    for (uint32_t i = 0; i < 128; i++) {
+        diag->notifDump[i] = apolloDriverBarRead32(drv, 0xC000u + i * 4u);
+    }
+    for (uint32_t i = 0; i < 8; i++) {
+        uint32_t base = (i < 4)
+            ? (0x2000u + i * 0x80u)
+            : (0x5E00u + (i - 4u) * 0x80u);
+        diag->dspRingPos[i] = apolloDriverBarRead32(drv, base + 0x28u);
+    }
+    diag->bankShiftUsed = apolloDriverBankShift(drv);
+
     return kIOReturnSuccess;
 }
 

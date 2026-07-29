@@ -40,6 +40,7 @@ struct ApolloDriver_IVars
     uint32_t                            bringupStage;
     uint32_t                            samplePosA;
     uint32_t                            samplePosB;
+    uint32_t                            bankShift;
     OSSharedPtr<ApolloAudioDevice>      audioDevice;
     OSSharedPtr<IOUserAudioStream>      playStream;
     char                                audioFailReason[128];
@@ -173,6 +174,15 @@ apolloDriverGetBringupDiag(ApolloDriver *drv,
     if (bringupStage != nullptr) {
         *bringupStage = drv->ivars->bringupStage;
     }
+}
+
+uint32_t
+apolloDriverBankShift(ApolloDriver *drv)
+{
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return 0;
+    }
+    return drv->ivars->bankShift;
 }
 
 static void
@@ -418,6 +428,7 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
     hw.bar        = (volatile uint32_t *)(uintptr_t)ivars->barBase;
     hw.barLen     = ivars->barLength;
     hw.bankShift  = kDefaultBankShift;
+    ivars->bankShift = hw.bankShift;
     hw.playCh     = 8;
     hw.recCh      = 8;
     hw.ringFrames = kRingFrames;

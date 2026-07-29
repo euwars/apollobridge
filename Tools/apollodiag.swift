@@ -71,6 +71,39 @@ struct ApolloDiag {
     var numDsps: UInt32 = 0
     var fwV2: UInt32 = 0
     var bringupStage: UInt32 = 0
+    // 128 UInt32 — BAR0 0xC000 .. 0xC1FC
+    var notifDump: (
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32
+    ) = (
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    )
+    var dspRingPos: (
+        UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32
+    ) = (0, 0, 0, 0, 0, 0, 0, 0)
+    var bankShiftUsed: UInt32 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -190,6 +223,20 @@ func main() {
     print("numDsps=\(diag.numDsps)")
     print("fwV2=\(diag.fwV2)")
     print("bringupStage=\(diag.bringupStage)")
+    print("bankShiftUsed=\(diag.bankShiftUsed)")
+    let ringPos = words16(diag.dspRingPos)
+    for i in 0..<8 {
+        let p = i < ringPos.count ? ringPos[i] : 0
+        print(String(format: "dspRingPos[%d]=0x%x", i, p))
+    }
+    let notifs = words16(diag.notifDump)
+    for i in 0..<min(128, notifs.count) {
+        let v = notifs[i]
+        if v != 0 {
+            let addr = 0xC000 + i * 4
+            print(String(format: "notif[0x%04X]=0x%08x", addr, v))
+        }
+    }
 }
 
 main()

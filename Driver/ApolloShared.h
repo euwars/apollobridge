@@ -36,6 +36,9 @@ struct ApolloDiag {
     uint32_t numDsps;
     uint32_t fwV2;
     uint32_t bringupStage;         // last completed step 1..10
+    uint32_t notifDump[128];       // BAR0 0xC000 .. 0xC1FC, 128 consecutive dwords
+    uint32_t dspRingPos[8];        // ring POSITION for DSP i: BAR0 (i<4 ? 0x2000+i*0x80 : 0x5E00+(i-4)*0x80) + 0x28
+    uint32_t bankShiftUsed;        // the shift the driver actually used
 };
 
 enum {
@@ -53,3 +56,4 @@ void     apolloDriverGetBringupDiag(ApolloDriver *drv,
                                     uint32_t *samplePosA, uint32_t *samplePosB,
                                     uint32_t *numDsps, uint32_t *fwV2,
                                     uint32_t *bringupStage);
+uint32_t apolloDriverBankShift(ApolloDriver *drv);

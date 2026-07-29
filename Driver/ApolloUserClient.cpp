@@ -150,6 +150,16 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
                                    &diag->acefaceStatus, &diag->acefaceRet,
                                    &diag->frameCtrAfterStart,
                                    &diag->notifStatusFinal);
+        ApolloAudioCounters ac = {};
+        apolloDriverAudioCounters(drv, &ac);
+        diag->startIOCount      = ac.startIOCount;
+        diag->stopIOCount       = ac.stopIOCount;
+        diag->timerFireCount    = ac.timerFireCount;
+        diag->ztsUpdateCount    = ac.ztsUpdateCount;
+        diag->startIOResult     = ac.startIOResult;
+        diag->timerStartResult  = ac.timerStartResult;
+        diag->lastZtsSampleTime = ac.lastZtsSampleTime;
+        diag->lastZtsHostTime   = ac.lastZtsHostTime;
     }
 
     for (uint32_t i = 0; i < 128; i++) {

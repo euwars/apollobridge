@@ -44,6 +44,27 @@ struct ApolloDiag {
     uint32_t acefaceRet;
     uint32_t frameCtrAfterStart;
     uint32_t notifStatusFinal;
+    // Audio timing path diag (append at END)
+    uint32_t startIOCount;
+    uint32_t stopIOCount;
+    uint32_t timerFireCount;
+    uint32_t ztsUpdateCount;
+    uint32_t startIOResult;
+    uint32_t timerStartResult;
+    uint64_t lastZtsSampleTime;
+    uint64_t lastZtsHostTime;
+};
+
+// Audio timing counters (filled from ApolloAudioDevice ivars).
+struct ApolloAudioCounters {
+    uint32_t startIOCount;
+    uint32_t stopIOCount;
+    uint32_t timerFireCount;
+    uint32_t ztsUpdateCount;
+    uint32_t startIOResult;
+    uint32_t timerStartResult;
+    uint64_t lastZtsSampleTime;
+    uint64_t lastZtsHostTime;
 };
 
 enum {
@@ -67,3 +88,4 @@ void     apolloDriverGetAcefaceDiag(ApolloDriver *drv,
                                     uint32_t *frameCtrAfterStart,
                                     uint32_t *notifStatusFinal);
 uint32_t apolloDriverBankShift(ApolloDriver *drv);
+void     apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out);

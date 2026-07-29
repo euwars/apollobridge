@@ -233,6 +233,19 @@ apolloDriverBankShift(ApolloDriver *drv)
     return drv->ivars->bankShift;
 }
 
+void
+apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out)
+{
+    if (out == nullptr) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (drv == nullptr || drv->ivars == nullptr || !drv->ivars->audioDevice) {
+        return;
+    }
+    drv->ivars->audioDevice->CopyAudioCounters(out);
+}
+
 static void
 PublishProbeDict(ApolloDriver *self, OSDictionary *dict)
 {

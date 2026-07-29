@@ -37,6 +37,9 @@ public:
     /*! Stash owning ApolloDriver for later hardware transport start/stop. */
     void SetApolloDriver(ApolloDriver * driver) LOCALONLY;
 
+    /*! Copy audio timing counters into out (ApolloAudioCounters *). */
+    void CopyAudioCounters(void * out) LOCALONLY;
+
 private:
     kern_return_t StartTimers() LOCALONLY;
 

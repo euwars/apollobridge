@@ -109,6 +109,15 @@ struct ApolloDiag {
     var acefaceRet: UInt32 = 0
     var frameCtrAfterStart: UInt32 = 0
     var notifStatusFinal: UInt32 = 0
+    // Audio timing path diag (append at END — keep in sync with ApolloShared.h)
+    var startIOCount: UInt32 = 0
+    var stopIOCount: UInt32 = 0
+    var timerFireCount: UInt32 = 0
+    var ztsUpdateCount: UInt32 = 0
+    var startIOResult: UInt32 = 0
+    var timerStartResult: UInt32 = 0
+    var lastZtsSampleTime: UInt64 = 0
+    var lastZtsHostTime: UInt64 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -246,6 +255,14 @@ func main() {
     print("acefaceRet=0x\(String(diag.acefaceRet, radix: 16))")
     print("frameCtrAfterStart=0x\(String(diag.frameCtrAfterStart, radix: 16))")
     print("notifStatusFinal=0x\(String(diag.notifStatusFinal, radix: 16))")
+    print("startIOCount=\(diag.startIOCount)")
+    print("stopIOCount=\(diag.stopIOCount)")
+    print("timerFireCount=\(diag.timerFireCount)")
+    print("ztsUpdateCount=\(diag.ztsUpdateCount)")
+    print("startIOResult=0x\(String(diag.startIOResult, radix: 16))")
+    print("timerStartResult=0x\(String(diag.timerStartResult, radix: 16))")
+    print("lastZtsSampleTime=\(diag.lastZtsSampleTime)")
+    print("lastZtsHostTime=\(diag.lastZtsHostTime)")
 }
 
 main()

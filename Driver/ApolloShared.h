@@ -53,6 +53,9 @@ struct ApolloDiag {
     uint32_t timerStartResult;
     uint64_t lastZtsSampleTime;
     uint64_t lastZtsHostTime;
+    // Playback DMA ring sample stats (append at END)
+    uint32_t ringPeak[8];
+    uint32_t ringNonZeroFrames;
 };
 
 // Audio timing counters (filled from ApolloAudioDevice ivars).
@@ -89,3 +92,5 @@ void     apolloDriverGetAcefaceDiag(ApolloDriver *drv,
                                     uint32_t *notifStatusFinal);
 uint32_t apolloDriverBankShift(ApolloDriver *drv);
 void     apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out);
+void     apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,
+                               uint32_t *nonZeroFrames);

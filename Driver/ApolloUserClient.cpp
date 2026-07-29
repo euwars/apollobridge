@@ -160,6 +160,7 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
         diag->timerStartResult  = ac.timerStartResult;
         diag->lastZtsSampleTime = ac.lastZtsSampleTime;
         diag->lastZtsHostTime   = ac.lastZtsHostTime;
+        apolloDriverRingStats(drv, diag->ringPeak, &diag->ringNonZeroFrames);
     }
 
     for (uint32_t i = 0; i < 128; i++) {

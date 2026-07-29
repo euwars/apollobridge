@@ -246,6 +246,61 @@ apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out)
     drv->ivars->audioDevice->CopyAudioCounters(out);
 }
 
+void
+apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,
+                      uint32_t *nonZeroFrames)
+{
+    if (peakPerCh != nullptr) {
+        for (uint32_t i = 0; i < 8; i++) {
+            peakPerCh[i] = 0;
+        }
+    }
+    if (nonZeroFrames != nullptr) {
+        *nonZeroFrames = 0;
+    }
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return;
+    }
+    const int32_t *samples = (const int32_t *)drv->ivars->playBuf.cpu;
+    if (samples == nullptr) {
+        return;
+    }
+
+    uint32_t peaks[8] = {};
+    uint32_t nz = 0;
+    for (uint32_t f = 0; f < kRingFrames; f++) {
+        bool any = false;
+        for (uint32_t ch = 0; ch < 8; ch++) {
+            int32_t s = samples[f * 8u + ch];
+            uint32_t absVal;
+            if (s == (int32_t)0x80000000) {
+                absVal = 0x80000000u;
+            } else if (s < 0) {
+                absVal = (uint32_t)(-s);
+            } else {
+                absVal = (uint32_t)s;
+            }
+            if (absVal > peaks[ch]) {
+                peaks[ch] = absVal;
+            }
+            if (s != 0) {
+                any = true;
+            }
+        }
+        if (any) {
+            nz++;
+        }
+    }
+    if (peakPerCh != nullptr) {
+        for (uint32_t i = 0; i < 8; i++) {
+            peakPerCh[i] = peaks[i];
+        }
+    }
+    if (nonZeroFrames != nullptr) {
+        *nonZeroFrames = nz;
+    }
+}
+
 static void
 PublishProbeDict(ApolloDriver *self, OSDictionary *dict)
 {

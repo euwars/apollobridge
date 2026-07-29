@@ -118,6 +118,12 @@ struct ApolloDiag {
     var timerStartResult: UInt32 = 0
     var lastZtsSampleTime: UInt64 = 0
     var lastZtsHostTime: UInt64 = 0
+    // Playback DMA ring sample stats (append at END — keep in sync with ApolloShared.h)
+    var ringPeak: (
+        UInt32, UInt32, UInt32, UInt32,
+        UInt32, UInt32, UInt32, UInt32
+    ) = (0, 0, 0, 0, 0, 0, 0, 0)
+    var ringNonZeroFrames: UInt32 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -263,6 +269,12 @@ func main() {
     print("timerStartResult=0x\(String(diag.timerStartResult, radix: 16))")
     print("lastZtsSampleTime=\(diag.lastZtsSampleTime)")
     print("lastZtsHostTime=\(diag.lastZtsHostTime)")
+    let peaks = words16(diag.ringPeak)
+    for i in 0..<8 {
+        let p = i < peaks.count ? peaks[i] : 0
+        print("ringPeak[\(i)]=\(p)")
+    }
+    print("ringNonZeroFrames=\(diag.ringNonZeroFrames)")
 }
 
 main()

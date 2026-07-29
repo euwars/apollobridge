@@ -149,7 +149,9 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
         apolloDriverGetAcefaceDiag(drv,
                                    &diag->acefaceStatus, &diag->acefaceRet,
                                    &diag->frameCtrAfterStart,
-                                   &diag->notifStatusFinal);
+                                   &diag->notifStatusFinal,
+                                   &diag->dspServiceCount,
+                                   &diag->acefaceRetries);
         ApolloAudioCounters ac = {};
         apolloDriverAudioCounters(drv, &ac);
         diag->startIOCount      = ac.startIOCount;

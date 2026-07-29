@@ -127,6 +127,9 @@ struct ApolloDiag {
     // Output volume / IO op diag (append at END — keep in sync with ApolloShared.h)
     var volumeScaleQ15: UInt32 = 0
     var ioOpWriteEndCount: UInt32 = 0
+    // Cold-DSP / ACEFACE service diag (append at END — keep in sync with ApolloShared.h)
+    var dspServiceCount: UInt32 = 0
+    var acefaceRetries: UInt32 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -280,6 +283,8 @@ func main() {
     print("ringNonZeroFrames=\(diag.ringNonZeroFrames)")
     print("volumeScaleQ15=\(diag.volumeScaleQ15)")
     print("ioOpWriteEndCount=\(diag.ioOpWriteEndCount)")
+    print("dspServiceCount=\(diag.dspServiceCount)")
+    print("acefaceRetries=\(diag.acefaceRetries)")
 }
 
 main()

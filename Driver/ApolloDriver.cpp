@@ -1,9 +1,13 @@
 #include <os/log.h>
 #include <string.h>
+#include <time.h>
 #include <DriverKit/IOLib.h>
 #include <DriverKit/IOMemoryDescriptor.h>
 #include <DriverKit/IOMemoryMap.h>
 #include <DriverKit/IOService.h>
+#include <DriverKit/IODispatchQueue.h>
+#include <DriverKit/IOTimerDispatchSource.h>
+#include <DriverKit/OSAction.h>
 #include <DriverKit/OSArray.h>
 #include <DriverKit/OSDictionary.h>
 #include <DriverKit/OSNumber.h>
@@ -23,6 +27,7 @@ using namespace AudioDriverKit;
 static constexpr uint32_t kRingFrames = 8192;
 static constexpr uint64_t kRingBytes  = 256ull * 1024; // ring = 8192 frames * 8ch * 4B
 static constexpr uint32_t kSgPages    = 1024;
+static constexpr uint64_t kDspServiceIntervalNs = 100ull * 1000ull * 1000ull; // 100 ms
 
 struct ApolloDriver_IVars
 {
@@ -45,6 +50,11 @@ struct ApolloDriver_IVars
     uint32_t                            acefaceRet;
     uint32_t                            frameCtrAfterStart;
     uint32_t                            notifStatusFinal;
+    uint32_t                            dspServiceCount;
+    uint32_t                            acefaceRetries;
+    IODispatchQueue                    *dspServiceQueue;
+    IOTimerDispatchSource              *dspServiceTimer;
+    uint64_t                            dspServiceIntervalTicks;
     OSSharedPtr<ApolloAudioDevice>      audioDevice;
     OSSharedPtr<IOUserAudioStream>      playStream;
     char                                audioFailReason[128];
@@ -193,7 +203,9 @@ void
 apolloDriverGetAcefaceDiag(ApolloDriver *drv,
                            uint32_t *acefaceStatus, uint32_t *acefaceRet,
                            uint32_t *frameCtrAfterStart,
-                           uint32_t *notifStatusFinal)
+                           uint32_t *notifStatusFinal,
+                           uint32_t *dspServiceCount,
+                           uint32_t *acefaceRetries)
 {
     if (acefaceStatus != nullptr) {
         *acefaceStatus = 0;
@@ -206,6 +218,12 @@ apolloDriverGetAcefaceDiag(ApolloDriver *drv,
     }
     if (notifStatusFinal != nullptr) {
         *notifStatusFinal = 0;
+    }
+    if (dspServiceCount != nullptr) {
+        *dspServiceCount = 0;
+    }
+    if (acefaceRetries != nullptr) {
+        *acefaceRetries = 0;
     }
     if (drv == nullptr || drv->ivars == nullptr) {
         return;
@@ -221,6 +239,12 @@ apolloDriverGetAcefaceDiag(ApolloDriver *drv,
     }
     if (notifStatusFinal != nullptr) {
         *notifStatusFinal = drv->ivars->notifStatusFinal;
+    }
+    if (dspServiceCount != nullptr) {
+        *dspServiceCount = drv->ivars->dspServiceCount;
+    }
+    if (acefaceRetries != nullptr) {
+        *acefaceRetries = drv->ivars->acefaceRetries;
     }
 }
 
@@ -526,6 +550,15 @@ void
 ApolloDriver::free(void)
 {
     if (ivars != nullptr) {
+        if (ivars->dspServiceTimer != nullptr) {
+            (void)ivars->dspServiceTimer->SetEnable(false);
+            ivars->dspServiceTimer->release();
+            ivars->dspServiceTimer = nullptr;
+        }
+        if (ivars->dspServiceQueue != nullptr) {
+            ivars->dspServiceQueue->release();
+            ivars->dspServiceQueue = nullptr;
+        }
         ivars->audioDevice.reset();
         ivars->playStream.reset();
         apolloDMAFree(&ivars->playBuf);
@@ -716,9 +749,11 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
     strlcpy(ivars->audioFailReason, "bringup:7-aceface", sizeof(ivars->audioFailReason));
     {
         uint32_t aceStatus = 0;
-        ret = hw.acefaceHandshake(&aceStatus);
+        uint32_t aceRetries = 0;
+        ret = hw.acefaceHandshake(&aceStatus, &aceRetries);
         ivars->acefaceStatus = aceStatus;
         ivars->acefaceRet = (uint32_t)ret;
+        ivars->acefaceRetries = aceRetries;
         if (ret == kIOReturnNoDevice) {
             // Link lost is fatal; timeouts are recorded and bring-up continues.
             strlcpy(ivars->audioFailReason, "link-lost:7-aceface",
@@ -727,9 +762,9 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
         }
         if (ret != kIOReturnSuccess) {
             os_log(OS_LOG_DEFAULT,
-                   "ApolloDriver: acefaceHandshake ret=0x%x status=0x%08x (continuing)",
-                   ret, aceStatus);
-            strlcpy(ivars->audioFailReason, "bringup:7-aceface-timeout",
+                   "ApolloDriver: acefaceHandshake ret=0x%x status=0x%08x retries=%u (continuing)",
+                   ret, aceStatus, aceRetries);
+            strlcpy(ivars->audioFailReason, "aceface-timeout-cold",
                     sizeof(ivars->audioFailReason));
         }
     }
@@ -1046,16 +1081,110 @@ IMPL(ApolloDriver, Start)
 
         // Make-or-break: full hardware bring-up so DMA actually streams.
         RunHardwareBringup(ivars);
+
+        // After bring-up: ~10 Hz DSP service so the DSP does not halt.
+        {
+            IODispatchQueue *queue = nullptr;
+            IOTimerDispatchSource *timer = nullptr;
+            OSAction *action = nullptr;
+            kern_return_t tr;
+            struct mach_timebase_info tbi = {};
+
+            tr = IODispatchQueue::Create("ApolloDspService", 0, 0, &queue);
+            if (tr == kIOReturnSuccess && queue != nullptr) {
+                tr = IOTimerDispatchSource::Create(queue, &timer);
+            }
+            if (tr == kIOReturnSuccess && timer != nullptr) {
+                tr = CreateActionDspServiceTimerOccurred(sizeof(void *), &action);
+            }
+            if (tr == kIOReturnSuccess && action != nullptr) {
+                tr = timer->SetHandler(action);
+            }
+            if (action != nullptr) {
+                action->release();
+                action = nullptr;
+            }
+            if (tr == kIOReturnSuccess && timer != nullptr) {
+                mach_timebase_info(&tbi);
+                if (tbi.numer != 0) {
+                    ivars->dspServiceIntervalTicks =
+                        (kDspServiceIntervalNs * (uint64_t)tbi.denom) /
+                        (uint64_t)tbi.numer;
+                }
+                if (ivars->dspServiceIntervalTicks == 0) {
+                    ivars->dspServiceIntervalTicks = 1;
+                }
+                ivars->dspServiceQueue = queue;
+                ivars->dspServiceTimer = timer;
+                queue = nullptr;
+                timer = nullptr;
+                uint64_t now = mach_absolute_time();
+                ivars->dspServiceTimer->WakeAtTime(
+                    kIOTimerClockMachAbsoluteTime,
+                    now + ivars->dspServiceIntervalTicks, 0);
+                ivars->dspServiceTimer->SetEnable(true);
+                os_log(OS_LOG_DEFAULT,
+                       "ApolloDriver: DSP service timer started (100 ms)");
+            } else {
+                os_log(OS_LOG_DEFAULT,
+                       "ApolloDriver: DSP service timer setup failed: 0x%x", tr);
+                if (timer != nullptr) {
+                    timer->release();
+                }
+                if (queue != nullptr) {
+                    queue->release();
+                }
+            }
+        }
     } while (0);
 
     RegisterService();
     return kIOReturnSuccess;
 }
 
+void
+ApolloDriver::DspServiceTimerOccurred_Impl(OSAction *action, uint64_t time)
+{
+    ApolloHW hw = {};
+    uint64_t now;
+
+    (void)action;
+    (void)time;
+
+    if (ivars == nullptr || ivars->barBase == 0) {
+        return;
+    }
+
+    hw.bar       = (volatile uint32_t *)(uintptr_t)ivars->barBase;
+    hw.barLen    = ivars->barLength;
+    hw.bankShift = ivars->bankShift;
+    hw.serviceDsp();
+    ivars->dspServiceCount++;
+
+    if (ivars->dspServiceTimer != nullptr) {
+        uint64_t interval = ivars->dspServiceIntervalTicks;
+        if (interval == 0) {
+            interval = 1;
+        }
+        now = mach_absolute_time();
+        ivars->dspServiceTimer->WakeAtTime(kIOTimerClockMachAbsoluteTime,
+                                           now + interval, 0);
+    }
+}
+
 kern_return_t
 IMPL(ApolloDriver, Stop)
 {
     if (ivars != nullptr) {
+        if (ivars->dspServiceTimer != nullptr) {
+            (void)ivars->dspServiceTimer->SetEnable(false);
+            ivars->dspServiceTimer->release();
+            ivars->dspServiceTimer = nullptr;
+        }
+        if (ivars->dspServiceQueue != nullptr) {
+            ivars->dspServiceQueue->release();
+            ivars->dspServiceQueue = nullptr;
+        }
         if (ivars->audioDevice) {
             RemoveObject(ivars->audioDevice.get());
             ivars->audioDevice.reset();

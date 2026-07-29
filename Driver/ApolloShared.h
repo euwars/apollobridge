@@ -59,6 +59,9 @@ struct ApolloDiag {
     // Output volume / IO op diag (append at END)
     uint32_t volumeScaleQ15;
     uint32_t ioOpWriteEndCount;
+    // Cold-DSP / ACEFACE service diag (append at END)
+    uint32_t dspServiceCount;
+    uint32_t acefaceRetries;
 };
 
 // Audio timing counters (filled from ApolloAudioDevice ivars).
@@ -94,7 +97,9 @@ void     apolloDriverGetBringupDiag(ApolloDriver *drv,
 void     apolloDriverGetAcefaceDiag(ApolloDriver *drv,
                                     uint32_t *acefaceStatus, uint32_t *acefaceRet,
                                     uint32_t *frameCtrAfterStart,
-                                    uint32_t *notifStatusFinal);
+                                    uint32_t *notifStatusFinal,
+                                    uint32_t *dspServiceCount,
+                                    uint32_t *acefaceRetries);
 uint32_t apolloDriverBankShift(ApolloDriver *drv);
 void     apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out);
 void     apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,

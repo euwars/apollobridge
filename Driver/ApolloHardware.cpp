@@ -434,8 +434,9 @@ ApolloHW::bootTransportStart(uint32_t rateIndex)
 // ACEFACE notification handshake (Linux ua_aceface_handshake +
 // ua_audio_write_connect_config + ua_audio_read_connect_readback).
 // Gates the FPGA ring engine on Twin X; without it DSP ring POSITION stays 0.
+// Cold DSP may need many re-arms (~12 s) and periodic notif readback service.
 kern_return_t
-ApolloHW::acefaceHandshake(uint32_t *statusOut)
+ApolloHW::acefaceHandshake(uint32_t *statusOut, uint32_t *retriesOut)
 {
     uint32_t status = 0;
 
@@ -443,13 +444,18 @@ ApolloHW::acefaceHandshake(uint32_t *statusOut)
         if (statusOut != nullptr) {
             *statusOut = 0;
         }
+        if (retriesOut != nullptr) {
+            *retriesOut = 0;
+        }
         return kIOReturnNoDevice;
     }
     if (statusOut == nullptr) {
         return kIOReturnBadArgument;
     }
 
-    for (uint32_t retry = 0; retry < 2; retry++) {
+    // Outer retries: 12; inner polls: 20 × IOSleep(50) ≈ up to ~12 s total.
+    for (uint32_t retry = 0; retry < 12; retry++) {
+        // Re-arm every outer attempt — cold FPGA may miss the first write.
         wr(notif(kNotifOffAceface), 0x0ACEFACEu);
         wr(kRegAxConnect, 1); // AX_CONNECT = connect
 
@@ -457,6 +463,9 @@ ApolloHW::acefaceHandshake(uint32_t *statusOut)
             status = rd(notif(kNotifOffStatus));
             if (status == 0xFFFFFFFFu) {
                 *statusOut = status;
+                if (retriesOut != nullptr) {
+                    *retriesOut = retry + 1;
+                }
                 return kIOReturnNoDevice;
             }
             if (status & (1u << 21)) { // connect ack
@@ -474,6 +483,9 @@ ApolloHW::acefaceHandshake(uint32_t *statusOut)
                 (void)rb;
                 wr(notif(kNotifOffStatus), 0); // clear status (write 0, not W1C)
                 *statusOut = status;
+                if (retriesOut != nullptr) {
+                    *retriesOut = retry + 1; // outer attempts consumed
+                }
                 os_log(OS_LOG_DEFAULT,
                        "ApolloHW: acefaceHandshake ok status=0x%08x retry=%u",
                        status, retry);
@@ -481,12 +493,29 @@ ApolloHW::acefaceHandshake(uint32_t *statusOut)
             }
             IOSleep(50);
         }
+        // DSP expects periodic readback service between re-arms.
+        (void)rd(notif(kNotifOffReadback));
     }
 
     *statusOut = status;
+    if (retriesOut != nullptr) {
+        *retriesOut = 12;
+    }
     os_log(OS_LOG_DEFAULT,
            "ApolloHW: acefaceHandshake timeout status=0x%08x", status);
     return kIOReturnTimeout;
+}
+
+// Cheap DSP keep-alive: drain notif readback + mixer SEQ (no writes).
+void
+ApolloHW::serviceDsp()
+{
+    if (bar == nullptr) {
+        return;
+    }
+    (void)rd(notif(kNotifOffReadback)); // notif(0x00)
+    (void)rd(0x3808);                   // mixer SEQ wr
+    (void)rd(0x380C);                   // mixer SEQ rd
 }
 
 kern_return_t

@@ -1,7 +1,21 @@
-# Apollo Twin X — open source macOS driver
+# ApolloBridge
 
 An independent, open-source audio driver that lets a **Universal Audio Apollo
 Twin X** play sound on a Mac **without installing UA's software**.
+
+> ### Built on the work of [open-apollo](https://github.com/rolotrealanis98/open-apollo)
+>
+> This driver exists because of the **open-apollo** project — a Linux driver for
+> Universal Audio Apollo interfaces, created through years of clean-room reverse
+> engineering. Their register maps, initialisation sequences and hard-won notes
+> (things like *"the FPGA needs 1 ms between these two writes or it silently
+> ignores the second"*) are what made a macOS port possible at all.
+>
+> ApolloBridge is a **clean reimplementation for macOS** written against their
+> documentation as a specification. No code was copied — open-apollo is GPL-2.0
+> and this is a different codebase for a different OS — but essentially every
+> hardware fact here was discovered by them first. If this project is useful to
+> you, go star theirs.
 
 It runs entirely in userspace as a macOS *driver extension* (DriverKit). There is
 no kernel extension, so a bug in it cannot crash your Mac.
@@ -103,7 +117,7 @@ make uninstall
 or, if that doesn't work:
 
 ```
-sudo systemextensionsctl uninstall J5UK95DSK5 com.nazifi.apollodrv.driver
+sudo systemextensionsctl uninstall J5UK95DSK5 com.nazifi.apollobridge.driver
 ```
 
 Your Mac goes back to its normal audio devices immediately.
@@ -132,11 +146,11 @@ Other things to check:
 
 ## Is it actually working? (optional check)
 
-There is a companion tool in `../audiotest` that plays a test tone through the
-Apollo and listens with your Mac's microphone to confirm real sound came out:
+This repo includes `audiotest`, a tool that plays a test tone through the Apollo
+and listens with your Mac's microphone to confirm real sound actually came out:
 
 ```
-cd ../audiotest
+cd audiotest
 swift build -c release
 ./.build/release/audiotest check --out "Apollo" --dur 6
 ```
@@ -187,12 +201,28 @@ Hardware details, register maps and the reverse-engineering notes are in
 
 ---
 
-## Credit and legal
+## Credit
 
-The hardware protocol was worked out from the
-[open-apollo](https://github.com/rolotrealanis98/open-apollo) Linux project,
-which is GPL-2.0. This driver is a **clean reimplementation for macOS** using
-that project as a specification — no Linux code was copied.
+**[open-apollo](https://github.com/rolotrealanis98/open-apollo)** — the Linux
+driver project this is built on. Every register offset, the DMA scatter-gather
+layout, the transport start-up order, the DSP handshake, the clock protocol, and
+a long list of "do this or the hardware silently fails" warnings came from their
+reverse-engineering work. Without it this driver would not exist. GPL-2.0.
+
+**Apple's [Creating an Audio Device Driver](https://developer.apple.com/documentation/audiodriverkit/creating_an_audio_device_driver)**
+sample — the reference for the AudioDriverKit side (timestamps, IO callbacks,
+control objects).
+
+### What is original here
+
+The macOS side: the DriverKit extension, PCIe/DMA handling under Apple's DART
+IOMMU, the CoreAudio device and stream, timestamp generation, the volume
+control, and the loopback test tool. Plus a few hardware findings from running
+on a Twin X that the Linux tables get wrong — documented in
+[PORTING-NOTES.md](PORTING-NOTES.md).
+
+## Legal
 
 Not affiliated with, endorsed by, or supported by Universal Audio. "Apollo" and
-"Universal Audio" are their trademarks. Use at your own risk.
+"Universal Audio" are their trademarks. This software is provided as-is, with no
+warranty. Use at your own risk.

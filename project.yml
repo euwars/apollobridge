@@ -1,4 +1,4 @@
-name: ApolloDriver
+name: ApolloBridge
 options:
   bundleIdPrefix: com.nazifi
   createIntermediateGroups: true
@@ -12,7 +12,7 @@ settings:
   OTHER_CODE_SIGN_FLAGS: "--timestamp=none"
 
 targets:
-  ApolloInstaller:
+  ApolloBridge:
     type: application
     platform: macOS
     deploymentTarget: "26.0"
@@ -22,10 +22,10 @@ targets:
           - "*.plist"
           - "*.entitlements"
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollodrv.app
-      PRODUCT_NAME: ApolloInstaller
+      PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollobridge.app
+      PRODUCT_NAME: ApolloBridge
       INFOPLIST_FILE: Installer/Info.plist
-      CODE_SIGN_ENTITLEMENTS: Installer/ApolloInstaller.entitlements
+      CODE_SIGN_ENTITLEMENTS: Installer/ApolloBridge.entitlements
       CODE_SIGNING_ALLOWED: YES
       CODE_SIGN_STYLE: Manual
       DEVELOPMENT_TEAM: J5UK95DSK5
@@ -35,11 +35,11 @@ targets:
       SWIFT_VERSION: "5.0"
       GENERATE_INFOPLIST_FILE: NO
     dependencies:
-      - target: com.nazifi.apollodrv.driver
+      - target: com.nazifi.apollobridge.driver
         embed: true
         codeSign: true
 
-  com.nazifi.apollodrv.driver:
+  com.nazifi.apollobridge.driver:
     type: driver-extension
     platform: macOS
     sources:
@@ -51,8 +51,8 @@ targets:
       - sdk: PCIDriverKit.framework
       - sdk: AudioDriverKit.framework
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollodrv.driver
-      PRODUCT_NAME: com.nazifi.apollodrv.driver
+      PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollobridge.driver
+      PRODUCT_NAME: com.nazifi.apollobridge.driver
       SDKROOT: driverkit
       DRIVERKIT_DEPLOYMENT_TARGET: "24.0"
       ARCHS: arm64e

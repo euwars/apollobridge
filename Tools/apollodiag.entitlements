@@ -4,7 +4,7 @@
 <dict>
 	<key>com.apple.developer.driverkit.userclient-access</key>
 	<array>
-		<string>com.nazifi.apollodrv.driver</string>
+		<string>com.nazifi.apollobridge.driver</string>
 	</array>
 </dict>
 </plist>

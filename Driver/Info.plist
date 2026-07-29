@@ -27,7 +27,7 @@
 			<key>IOClass</key>
 			<string>IOUserService</string>
 			<key>IOMatchCategory</key>
-			<string>com.nazifi.apollodrv.driver</string>
+			<string>com.nazifi.apollobridge.driver</string>
 			<key>IOPCIPrimaryMatch</key>
 			<string>0x00021a00</string>
 			<key>IOPCITunnelCompatible</key>
@@ -46,7 +46,7 @@
 			<key>IOUserClass</key>
 			<string>ApolloDriver</string>
 			<key>IOUserServerName</key>
-			<string>com.nazifi.apollodrv.driver</string>
+			<string>com.nazifi.apollobridge.driver</string>
 			<key>UserClientProperties</key>
 			<dict>
 				<key>IOClass</key>

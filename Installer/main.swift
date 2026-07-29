@@ -1,7 +1,7 @@
 import Foundation
 import SystemExtensions
 
-private let extensionIdentifier = "com.nazifi.apollodrv.driver"
+private let extensionIdentifier = "com.nazifi.apollobridge.driver"
 
 final class ExtensionRequestDelegate: NSObject, OSSystemExtensionRequestDelegate {
     func request(

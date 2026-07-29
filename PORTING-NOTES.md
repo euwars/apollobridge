@@ -29,14 +29,97 @@ SPECIFICATION — reimplement, don't copy code). Canonical references:
 | 0x2204 / 0x2208 | IMR / ISR (low) | mask ISR with IMR before acting; **ack only handled bits** (acking DSP noise bits 0x18c63 ⇒ MSI storm ⇒ TB link death) |
 | 0x2264 / 0x2268 | ISR_HI / IMR_HI | vectors 32..63 |
 | 0x2220 | TRANSPORT | 0 = stop |
-| 0x2240..0x2270 | AX transport block | AX_CONTROL, AX_SAMPLE_POS 0x2244, AX_CONNECT 0x2260, AX_TIMER_CFG 0x2270, FRAME_CFG, BUF_SIZE, DMA_BLKSZ, PLAY_CH, REC_CH, P2P_ROUTE, FRAME_CTR (exact offsets: see ua_apollo.h 0x2240 block) |
+| 0x2240 | AX_BUF_SIZE | buffer frame size **minus 1** |
+| 0x2244 | AX_SAMPLE_POS | current sample position (the position source) |
+| 0x2248 | AX_CONTROL | 0 = stop, 1 = arm, 0xF = start |
+| 0x224C | AX_P2P_ROUTE | `0x100 \| (play_ch-1)`, written AFTER dma enable |
+| 0x2250 | AX_PLAY_CH | total playback channel count |
+| 0x2254 | AX_FRAME_CTR | frame counter (read; poll for advance) |
+| 0x2258 | AX_FRAME_CFG | pos_offset 0x08/0x10/0x20 for 1x/2x/4x rates |
+| 0x225C | AX_REC_CH | total record channel count |
+| 0x2260 | AX_CONNECT | 1 = connect, 4 = clock doorbell, 0x10 = disconnect |
+| 0x226C | AX_DMA_BLKSZ | `((frames-1) * play_ch) >> 10` |
+| 0x2270 | AX_TIMER_CFG | periodic timer interval (period frames) |
+| 0x22C0 | AX_STATUS | read-only ordering fence |
 | 0x22C0 | fence-read reg | read = ordering fence in sequences |
-| 0x2000 + i*0x80 (i=0..3), 0x5E00 + i*0x80 (i=4..7) | DSP ring banks | cmd ring @+0x00 (WRITE_PTR +0x20, DOORBELL +0x24), resp ring @+0x40 |
+| 0x2000 + i*0x80 (i=0..3), 0x5E00 + i*0x80 (i=4..7) | DSP ring banks | stride 0x80; cmd ring @+0x00 (WRITE_PTR +0x20, DOORBELL +0x24), resp ring @+0x40. Ring connect cmds: CONNECT `0x00230002`, FINALIZE `0x00100002` |
 | 0x3800..0x3A5C | Mixer settings SRAM | 52 slots × 8B; SEQ_WR 0x3808, SEQ_RD 0x380C, readback status 0x3810 (+40 words @0x3814). Offset formula is 3-range non-contiguous (ua_apollo.h:858) |
 | 0x8000 + i*8 | Playback SG table | 1024 entries, write-only |
 | 0xA000 + i*8 | Capture SG table | 1024 entries |
-| 0xC000 + shift*4 + off | Notification block | **bank shift = 0x0A on x4 — UNKNOWN for Twin X, must be probed.** x4 values: status 0xC028 (95 dwords), connect-ack 0xC030, clock cfg 0xC074, rate 0xC07C, transport 0xC080, clock 0xC084. Config-write area 0xC000 and IO-desc arrays 0xC1A4/0xC2C4 are NOT bank-shifted |
+| 0xC000 + shift*4 + off | Notification block | **bank shift = 0x0A on x4 (byte offset 0x28) — UNKNOWN for Twin X, must be probed.** Sub-offsets within the bank: readback +0x00 (=0xC028 on x4, 95 dwords), ACEFACE +0x04 (0xC02C), status/connect-ack +0x08 (0xC030), clock cfg +0x4C (0xC074), rate info +0x54 (0xC07C), transport info +0x58 (0xC080), clock info +0x5C (0xC084). Config-write area 0xC000 and IO-desc arrays 0xC1A4/0xC2C4 are NOT bank-shifted |
 | 0xC3F4..0xC4FF | ARM CLI mailbox | **DEAD — do not port.** CLI commands freeze the ARM MCU |
+
+## EXACT DMA / transport facts (verified against Linux source)
+
+### SG table programming (`ua_audio_program_sg`)
+```
+for i in 0..1023:
+    a = play_phys + i*0x1000;  wr(0x8000 + i*8, lo32(a)); wr(0x8000 + i*8 + 4, hi32(a))
+    b = rec_phys  + i*0x1000;  wr(0xA000 + i*8, lo32(b)); wr(0xA000 + i*8 + 4, hi32(b))
+```
+Raw addresses, **no shift/mask**. All 1024 entries always written (buffer is one
+contiguous 4 MiB alloc). SG SRAM is write-only (reads return 0). **No doorbell.**
+Immediately after the loop, re-assert per-engine DMA enables (reset_dma cleared
+them): `dma = rd(0x2200); wr(0x2200, (dma | 0x1FF) & ~0x1FE00)` for fw_v2
+(v1: `(dma | 0x1F) & ~0x1E00`). Then enable the notification vector.
+
+### DMA_CTRL 0x2200 bit layout
+bit 0 = global DMA enable; bits [8:1] = per-engine enables; bits [16:9] = per-engine
+**reset strobes** (pulse high to reset). fw_v2 uses all 8 engines, v1 only 4.
+
+`ua_reset_dma`: `clean = (val & ~0x1FFFE) | 1`, `reset = clean | 0x1FE00`;
+write reset, write clean, read back to flush (no delay between), then
+`wr(0x2208, 0xFFFFFFFF)` and `wr(0x2264, 0xFFFFFFFF)`.
+
+**Re-clear stale strobes at every prepare**, not just once — on ring-connect models
+the strobes get re-asserted later and silently hold the engines in reset (transport
+arms and acks but SAMPLE_POS/FRAME_CTR never advance).
+
+### Frame layout — CONFIRMED
+One frame = `play_ch * 4` bytes, channel `i` at byte offset `i*4`, S32_LE,
+fully interleaved, no padding or reordering. Position = frame index in ring.
+
+**Playback channel 0 = MON L, channel 1 = MON R** (main monitor outputs).
+So a stereo stream written to channels 0/1 with all other channels zeroed feeds
+the monitor outs directly. (Capture differs: MON L/R are record channels 14/15.)
+
+### Twin X sizing (8 play / 8 rec)
+```
+frames = rounddown_pow2(0x400000 / (8*4) / 2) = 65536 → clamp 8192
+AX_BUF_SIZE  0x2240 = 8191
+AX_DMA_BLKSZ 0x226C = ((8192-1) * 8) >> 10 = 63
+AX_FRAME_CFG 0x2258 = 0x08 at 44.1/48k (0x10 at 88.2/96k, 0x20 at 176.4/192k)
+AX_PLAY_CH   0x2250 = 8 ; AX_REC_CH 0x225C = 8
+AX_P2P_ROUTE 0x224C = 0x100 | 7 = 0x107
+```
+Playback footprint 8192*8*4 = 256 KiB of the 4 MiB region; SG still maps all 4 MiB.
+
+### boot_transport_start exact order
+BUF_SIZE → DMA_BLKSZ → SAMPLE_POS=0 → AX_CONTROL=0 → FRAME_CFG → PLAY_CH → REC_CH
+→ P2P_ROUTE → **AX_CONTROL=1 (arm)** → read fence 0x22C0 → **sleep 1–2 ms** →
+**AX_CONTROL=0x20F (start)** → poll FRAME_CTR non-zero (10 tries, 1–2 ms apart) →
+[connect handshake] → DMA reset pulse `wr(0x2200, dma|0x1FE00); wr(0x2200, dma)`
+→ **sleep 50 ms** → re-program DSP rings (the pulse deactivates the ring engine).
+
+In the *runtime* prepare path P2P_ROUTE moves to AFTER dma-enable + status fence.
+
+### Post-transport clock write (enables routing)
+`wr(NOTIF_CLOCK_CFG, (rate_index << 8) | 0x0C)` then `wr(0x2260, 4)`, **after**
+transport start. Poll notif status for BIT(22)|BIT(4)|BIT(5), 2 s timeout.
+
+### Interrupt vectors (fw_v2 only)
+Driver keeps shadow masks; writes whole word. notification 0x28 → `irq_mask_hi |= BIT(0)`,
+periodic 0x46 → `BIT(30)`, end-of-buffer 0x47 → `BIT(31)`, all written to IMR_HI 0x2268.
+ISR: read `0x2208 & mask_lo` and `0x2264 & mask_hi`; ack by writing back **only those
+bits**. Periodic + end-of-buffer are **one-shot** — hardware clears the enable on fire,
+so re-enable in the handler or DMA stalls after one cycle.
+
+### Survival rules
+- `rd()` returning `0xFFFFFFFF` means the Thunderbolt link is gone — abort, don't retry.
+- PCIe hardening (do at Start, never on the audio thread): disable ASPM on device and
+  upstream bridges, set completion timeout range D.
+- Prepare-churn against a transport whose SAMPLE_POS never advances wedges the PCIe link
+  (hard freeze, no panic). Guard: refuse repeated prepares when position stays frozen.
 
 ## Streaming model
 

@@ -13,7 +13,7 @@
 
 static constexpr uint32_t kRingFrames = 8192;
 static constexpr uint32_t kSampleRate = 48000;
-static constexpr int64_t  kDriftResyncFrames = 256;
+static constexpr uint64_t kTimerIntervalNs = 5ull * 1000ull * 1000ull; // 5 ms
 
 struct ApolloAudioDevice_IVars
 {
@@ -22,7 +22,10 @@ struct ApolloAudioDevice_IVars
     IOTimerDispatchSource *timer;
     uint32_t               lastPos;
     uint64_t               wrapCount;
-    uint64_t               zts_host_ticks_per_buffer;
+    uint64_t               publishedWraps;
+    uint64_t               anchorHost;
+    double                 ticksPerFrame;
+    uint64_t               timerIntervalTicks; // 5 ms in mach absolute time
     // Audio timing path counters (exposed via ApolloDiag)
     uint32_t               startIOCount;
     uint32_t               stopIOCount;
@@ -137,8 +140,21 @@ ApolloAudioDevice::StartIO(IOUserAudioStartStopFlags flags)
         ivars->startIOCount++;
         ivars->startIOResult = (uint32_t)error;
         if (error == kIOReturnSuccess) {
-            ivars->lastPos = 0;
+            UpdateTimers();
+            ivars->anchorHost = mach_absolute_time();
             ivars->wrapCount = 0;
+            ivars->publishedWraps = 0;
+
+            uint32_t pos = 0;
+            ApolloDriver *drv = ivars->apolloDriver;
+            if (drv != nullptr) {
+                uint32_t raw = apolloDriverSamplePos(drv);
+                if (raw != 0xFFFFFFFFu) {
+                    pos = raw;
+                }
+            }
+            ivars->lastPos = pos;
+
             (void)StartTimers();
         }
     }
@@ -199,15 +215,23 @@ ApolloAudioDevice::StartTimers()
     if (ivars != nullptr && ivars->timer != nullptr) {
         // Publish the first zero timestamp immediately so the HAL has a series
         // before the first timer fire (stalls here hang CoreAudio).
-        auto current_time = mach_absolute_time();
+        auto current_time = ivars->anchorHost;
+        if (current_time == 0) {
+            current_time = mach_absolute_time();
+            ivars->anchorHost = current_time;
+        }
         UpdateCurrentZeroTimestamp(0, current_time);
         ivars->ztsUpdateCount++;
         ivars->lastZtsSampleTime = 0;
         ivars->lastZtsHostTime = current_time;
 
-        // Next timestamp one buffer later.
+        // Oversample the ring wrap: fire every 5 ms.
+        uint64_t interval = ivars->timerIntervalTicks;
+        if (interval == 0) {
+            interval = 1;
+        }
         ivars->timer->WakeAtTime(kIOTimerClockMachAbsoluteTime,
-                                 current_time + ivars->zts_host_ticks_per_buffer, 0);
+                                 current_time + interval, 0);
         ivars->timer->SetEnable(true);
         ivars->timerStartResult = (uint32_t)kIOReturnSuccess;
     } else {
@@ -238,19 +262,30 @@ ApolloAudioDevice::UpdateTimers()
     struct mach_timebase_info timebase_info = {};
     mach_timebase_info(&timebase_info);
 
-    double sample_rate = static_cast<double>(kSampleRate);
-    double host_ticks_per_buffer =
-        static_cast<double>(kRingFrames * NSEC_PER_SEC) / sample_rate;
-    host_ticks_per_buffer =
-        (host_ticks_per_buffer * static_cast<double>(timebase_info.denom)) /
+    // Host ticks per audio frame at 48000 Hz.
+    double ticks_per_frame =
+        static_cast<double>(NSEC_PER_SEC) / static_cast<double>(kSampleRate);
+    ticks_per_frame =
+        (ticks_per_frame * static_cast<double>(timebase_info.denom)) /
         static_cast<double>(timebase_info.numer);
-    ivars->zts_host_ticks_per_buffer = static_cast<uint64_t>(host_ticks_per_buffer);
+    ivars->ticksPerFrame = ticks_per_frame;
+
+    // 5 ms timer interval in mach absolute time.
+    double interval_ticks =
+        (static_cast<double>(kTimerIntervalNs) *
+         static_cast<double>(timebase_info.denom)) /
+        static_cast<double>(timebase_info.numer);
+    ivars->timerIntervalTicks = static_cast<uint64_t>(interval_ticks);
+    if (ivars->timerIntervalTicks == 0) {
+        ivars->timerIntervalTicks = 1;
+    }
 }
 
 void
 ApolloAudioDevice::ZtsTimerOccurred_Impl(OSAction *action, uint64_t time)
 {
     (void)action;
+    (void)time;
 
     if (ivars == nullptr) {
         return;
@@ -258,72 +293,56 @@ ApolloAudioDevice::ZtsTimerOccurred_Impl(OSAction *action, uint64_t time)
 
     ivars->timerFireCount++;
 
-    auto host_ticks_per_buffer = ivars->zts_host_ticks_per_buffer;
-    if (host_ticks_per_buffer == 0) {
-        // Avoid a stalled series if UpdateTimers never ran.
+    uint64_t now = mach_absolute_time();
+
+    if (ivars->ticksPerFrame == 0.0) {
         UpdateTimers();
-        host_ticks_per_buffer = ivars->zts_host_ticks_per_buffer;
-        if (host_ticks_per_buffer == 0) {
-            host_ticks_per_buffer = 1;
-        }
     }
 
-    // Read live hardware position only when driver is non-null.
-    uint32_t pos = ivars->lastPos;
     ApolloDriver *drv = ivars->apolloDriver;
-    if (drv != nullptr && apolloDriverBarBase(drv) != 0) {
-        uint32_t raw = apolloDriverSamplePos(drv);
-        if (raw != 0xFFFFFFFFu) {
-            pos = raw % kRingFrames;
+    if (drv != nullptr) {
+        uint32_t pos = apolloDriverSamplePos(drv);
+        if (pos != 0xFFFFFFFFu) {
+            // Absolute frame position: detect ring wraps by position decrease.
             if (pos < ivars->lastPos) {
                 ivars->wrapCount++;
             }
             ivars->lastPos = pos;
+
+            // DLL: correct clock anchor toward measured ring-zero host time.
+            uint64_t measuredZeroHost =
+                now - static_cast<uint64_t>(static_cast<double>(pos) * ivars->ticksPerFrame);
+            uint64_t predictedZeroHost =
+                ivars->anchorHost +
+                static_cast<uint64_t>(static_cast<double>(ivars->wrapCount) *
+                                      8192.0 * ivars->ticksPerFrame);
+            int64_t err = static_cast<int64_t>(measuredZeroHost) -
+                          static_cast<int64_t>(predictedZeroHost);
+            ivars->anchorHost += static_cast<uint64_t>(err / 16);
+
+            // Publish exactly one ZTS per ring wrap (zero_timestamp_period = 8192).
+            if (ivars->wrapCount != ivars->publishedWraps) {
+                ivars->publishedWraps = ivars->wrapCount;
+                uint64_t sampleTime = ivars->wrapCount * 8192ull;
+                uint64_t hostTime =
+                    ivars->anchorHost +
+                    static_cast<uint64_t>(static_cast<double>(ivars->wrapCount) *
+                                          8192.0 * ivars->ticksPerFrame);
+                UpdateCurrentZeroTimestamp(sampleTime, hostTime);
+                ivars->ztsUpdateCount++;
+                ivars->lastZtsSampleTime = sampleTime;
+                ivars->lastZtsHostTime = hostTime;
+            }
         }
+        // else: link lost (0xFFFFFFFF) — skip update, still reschedule below
     }
-
-    // sampleTime is always at a ring zero: wrapCount * 8192 + 0.
-    uint64_t sample_time = ivars->wrapCount * (uint64_t)kRingFrames;
-    uint64_t hw_absolute = sample_time + (uint64_t)pos;
-
-    uint64_t last_sample_time = 0;
-    uint64_t last_host_time = 0;
-    GetCurrentZeroTimestamp(&last_sample_time, &last_host_time);
-
-    // Sample scheme for host time; first fire seeds from the timer argument.
-    uint64_t host_time;
-    uint64_t predicted_sample;
-    if (last_host_time != 0) {
-        host_time = last_host_time + host_ticks_per_buffer;
-        predicted_sample = last_sample_time + (uint64_t)kRingFrames;
-    } else {
-        host_time = time;
-        predicted_sample = 0;
-    }
-
-    // If hardware drifts more than 256 frames from the predicted position, resync.
-    // Only when driver is present (hw path active).
-    if (drv != nullptr) {
-        int64_t drift = (int64_t)hw_absolute - (int64_t)predicted_sample;
-        if (drift < 0) {
-            drift = -drift;
-        }
-        if (drift > kDriftResyncFrames) {
-            uint64_t now = mach_absolute_time();
-            uint64_t pos_ticks =
-                (host_ticks_per_buffer * (uint64_t)pos) / (uint64_t)kRingFrames;
-            host_time = (pos_ticks < now) ? (now - pos_ticks) : now;
-        }
-    }
-
-    UpdateCurrentZeroTimestamp(sample_time, host_time);
-    ivars->ztsUpdateCount++;
-    ivars->lastZtsSampleTime = sample_time;
-    ivars->lastZtsHostTime = host_time;
 
     // Always reschedule so the timestamp series never stalls (CoreAudio hangs).
     if (ivars->timer != nullptr) {
-        ivars->timer->WakeAtTime(kIOTimerClockMachAbsoluteTime,
-                                 host_time + host_ticks_per_buffer, 0);
+        uint64_t interval = ivars->timerIntervalTicks;
+        if (interval == 0) {
+            interval = 1;
+        }
+        ivars->timer->WakeAtTime(kIOTimerClockMachAbsoluteTime, now + interval, 0);
     }
 }

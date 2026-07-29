@@ -11,7 +11,7 @@ class ApolloDriver;
  * Output-only IOUserAudioDevice for the Apollo Twin X DMA playback ring.
  * Hardware transport start/stop is out of scope for this step.
  */
-class LOCALONLY ApolloAudioDevice: public IOUserAudioDevice
+class ApolloAudioDevice: public IOUserAudioDevice
 {
 public:
     static OSSharedPtr<ApolloAudioDevice> Create(IOUserAudioDriver * in_driver,
@@ -19,7 +19,7 @@ public:
                                                  OSString * in_device_uid,
                                                  OSString * in_model_uid,
                                                  OSString * in_manufacturer_uid,
-                                                 uint32_t in_zero_timestamp_period);
+                                                 uint32_t in_zero_timestamp_period) LOCALONLY;
 
     virtual bool init(IOUserAudioDriver * in_driver,
                       bool in_supports_prewarming,
@@ -35,12 +35,17 @@ public:
     virtual kern_return_t StopIO(IOUserAudioStartStopFlags flags) override;
 
     /*! Stash owning ApolloDriver for later hardware transport start/stop. */
-    void SetApolloDriver(ApolloDriver * driver);
+    void SetApolloDriver(ApolloDriver * driver) LOCALONLY;
 
-    /*! 4 ms zero-timestamp polling timer. */
-    virtual void
-    TimerOccurred(OSAction * action,
-                  uint64_t time) TYPE(IOTimerDispatchSource::TimerOccurred);
+private:
+    kern_return_t StartTimers() LOCALONLY;
+
+    void StopTimers() LOCALONLY;
+
+    void UpdateTimers() LOCALONLY;
+
+    virtual void ZtsTimerOccurred(OSAction * action,
+                                  uint64_t time) TYPE(IOTimerDispatchSource::TimerOccurred);
 };
 
 #endif /* ApolloAudioDevice_h */

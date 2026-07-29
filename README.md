@@ -33,6 +33,7 @@ engineering.** Read "What it can and can't do" before installing.
 - Show up in macOS as a normal sound device named **"Apollo Twin X"**
 - Work with any app — Music, browsers, DAWs, system sounds
 - Be controlled by the **macOS volume slider** and the volume keys on your keyboard
+  — see the note below: this is *software* volume, not the Apollo's hardware volume
 - Run at **48 kHz, 32-bit** — the Apollo's native format, with no conversion
 - Connect over **Thunderbolt**, reported correctly in System Settings
 
@@ -41,14 +42,37 @@ engineering.** Read "What it can and can't do" before installing.
 - **Record.** There is no input/microphone support at all. Playback only.
 - **Change sample rate.** It is fixed at 48 kHz. Changing it in Audio MIDI Setup
   will snap back to 48 kHz.
-- **Control the Apollo's preamps, mixer, or DSP.** No gain, phantom power, or
-  UAD plugins. Those need UA's own software.
+- **Control anything on the Apollo besides playing audio.** Specifically, this
+  driver **cannot**:
+  - set **preamp gain**
+  - switch **48V phantom power** on or off
+  - change **pad, Hi-Z, low cut, or phase**
+  - use the Apollo's **hardware monitor mixer**, cue sends, dim, or talkback
+  - change the **hardware monitor volume** (the level the Apollo itself applies)
+  - run **UAD plugins** — not now, not later
+
+  All of that lives inside the Apollo's onboard DSP, which is programmed with
+  Universal Audio's proprietary firmware and control software. This driver
+  doesn't have it and can't reproduce it. **If you need any of those, you need
+  UA's own software.** There is no workaround in this project.
 - **Start a "cold" Apollo reliably.** See "If you get no sound" below.
 
 ### Good to know
 
-- The macOS volume slider works by scaling the audio in the driver. The Apollo's
-  **front panel knob is separate** — both work, independently.
+- **The macOS volume slider is software volume.** The driver multiplies the
+  audio samples before handing them to the Apollo. It is *not* controlling the
+  Apollo's hardware volume — the driver has no access to that.
+
+  In practice it behaves the way you'd expect: the slider and the volume keys on
+  your keyboard work, and so does mute. But because it's digital attenuation,
+  turning it far down reduces resolution, exactly like lowering volume in a
+  music player rather than on an amplifier. For best quality, leave macOS near
+  100% and use the Apollo's front-panel knob for listening level.
+
+- The Apollo's **front panel monitor knob is completely separate** and controls
+  the hardware's own analog level. Both work at the same time, independently —
+  the driver never touches the knob's setting and the knob never affects the
+  macOS slider.
 - UA's plugins and Console app do **not** work with this driver. This is a plain
   audio interface driver, nothing more.
 

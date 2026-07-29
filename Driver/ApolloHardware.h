@@ -40,6 +40,7 @@ static constexpr uint32_t kNotifOffReadback = 0x00;
 static constexpr uint32_t kNotifOffAceface  = 0x04;
 static constexpr uint32_t kNotifOffStatus   = 0x08; // connect-ack / status
 static constexpr uint32_t kNotifOffClockCfg = 0x4C;
+static constexpr uint32_t kNotifOffClockHz  = 0x5C; // device-reported locked rate
 
 static constexpr uint32_t kDspBank0       = 0x2000;
 static constexpr uint32_t kDspBankStride  = 0x80;
@@ -118,6 +119,12 @@ struct ApolloHW {
     kern_return_t acefaceHandshake(uint32_t *statusOut);
     kern_return_t dmaResetPulse();
     kern_return_t setClockAfterTransport(uint32_t rateIndex);
+
+    // Multi-rate: 44100/48000/88200/96000/176400/192000 → index 1..6
+    static uint32_t rateIndexForHz(double hz);          // 0 if unsupported
+    static uint32_t frameCfgForRateIndex(uint32_t idx); // 1,2→0x08; 3,4→0x10; 5,6→0x20
+    uint32_t      reportedClockHz();                  // notif(0x5C) locked rate
+    kern_return_t changeSampleRate(uint32_t rateIndex); // soft transport restart
 
     kern_return_t prepareTransport(uint32_t rateIndex);
     kern_return_t startTransport();

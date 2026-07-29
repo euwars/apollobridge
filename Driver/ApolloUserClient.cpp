@@ -174,6 +174,14 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
     }
     diag->bankShiftUsed = apolloDriverBankShift(drv);
 
+    // Multi-rate: device-reported locked clock + driver's current rate index.
+    {
+        uint32_t shift = diag->bankShiftUsed;
+        diag->reportedClockHz =
+            apolloDriverBarRead32(drv, kRegNotifBase + shift * 4u + 0x5Cu);
+        diag->currentRateIndex = apolloDriverCurrentRateIndex(drv);
+    }
+
     return kIOReturnSuccess;
 }
 

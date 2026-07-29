@@ -50,6 +50,7 @@ struct ApolloDriver_IVars
     char                                audioFailReason[128];
     uint32_t                            audioDeviceCreated;
     uint32_t                            audioStreamCreated;
+    uint32_t                            currentRateIndex; // 1..6 after bring-up / rate change
 };
 
 static inline uint32_t
@@ -312,6 +313,47 @@ apolloDriverZeroRing(ApolloDriver *drv)
         return;
     }
     memset(cpu, 0, drv->ivars->playBuf.length);
+}
+
+kern_return_t
+apolloDriverChangeRate(ApolloDriver *drv, double hz)
+{
+    ApolloHW hw = {};
+    uint32_t rateIndex;
+    kern_return_t ret;
+
+    if (drv == nullptr || drv->ivars == nullptr || drv->ivars->barBase == 0) {
+        return kIOReturnNoDevice;
+    }
+
+    rateIndex = ApolloHW::rateIndexForHz(hz);
+    if (rateIndex == 0) {
+        os_log(OS_LOG_DEFAULT, "ApolloDriver: changeRate unsupported hz=%.1f", hz);
+        return kIOReturnUnsupported;
+    }
+
+    hw.bar        = (volatile uint32_t *)(uintptr_t)drv->ivars->barBase;
+    hw.barLen     = drv->ivars->barLength;
+    hw.bankShift  = drv->ivars->bankShift != 0 ? drv->ivars->bankShift
+                                               : kDefaultBankShift;
+    hw.playCh     = 8;
+    hw.recCh      = 8;
+    hw.ringFrames = kRingFrames;
+
+    ret = hw.changeSampleRate(rateIndex);
+    if (ret == kIOReturnSuccess) {
+        drv->ivars->currentRateIndex = rateIndex;
+    }
+    return ret;
+}
+
+uint32_t
+apolloDriverCurrentRateIndex(ApolloDriver *drv)
+{
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return 0;
+    }
+    return drv->ivars->currentRateIndex;
 }
 
 static void
@@ -777,6 +819,7 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
         return;
     }
     ivars->bringupStage = 10;
+    ivars->currentRateIndex = 2; // 48 kHz
 
     // --- 11. samplePos twice with 20 ms gap ---
     strlcpy(ivars->audioFailReason, "bringup:11-samplePos", sizeof(ivars->audioFailReason));
@@ -950,21 +993,26 @@ IMPL(ApolloDriver, Start)
             break;
         }
 
-        IOUserAudioStreamBasicDescription format = {};
-        format.mSampleRate       = 48000.0;
-        format.mFormatID         = IOUserAudioFormatID::LinearPCM;
-        format.mFormatFlags      = static_cast<IOUserAudioFormatFlags>(
-            FormatFlagIsSignedInteger |
-            FormatFlagsNativeEndian |
-            FormatFlagIsPacked);
-        format.mBytesPerPacket   = 32;
-        format.mFramesPerPacket  = 1;
-        format.mBytesPerFrame    = 32;
-        format.mChannelsPerFrame = 8;
-        format.mBitsPerChannel   = 32;
-        format.mReserved         = 0;
+        static const double kSampleRates[6] = {
+            44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0
+        };
+        IOUserAudioStreamBasicDescription formats[6] = {};
+        for (uint32_t i = 0; i < 6; i++) {
+            formats[i].mSampleRate       = kSampleRates[i];
+            formats[i].mFormatID         = IOUserAudioFormatID::LinearPCM;
+            formats[i].mFormatFlags      = static_cast<IOUserAudioFormatFlags>(
+                FormatFlagIsSignedInteger |
+                FormatFlagsNativeEndian |
+                FormatFlagIsPacked);
+            formats[i].mBytesPerPacket   = 32;
+            formats[i].mFramesPerPacket  = 1;
+            formats[i].mBytesPerFrame    = 32;
+            formats[i].mChannelsPerFrame = 8;
+            formats[i].mBitsPerChannel   = 32;
+            formats[i].mReserved         = 0;
+        }
 
-        ret = stream->SetAvailableStreamFormats(&format, 1);
+        ret = stream->SetAvailableStreamFormats(formats, 6);
         if (ret != kIOReturnSuccess) {
             os_log(OS_LOG_DEFAULT,
                    "ApolloDriver: SetAvailableStreamFormats failed: 0x%x", ret);
@@ -973,7 +1021,8 @@ IMPL(ApolloDriver, Start)
             apolloDMAFree(&ivars->playBuf);
             break;
         }
-        ret = stream->SetCurrentStreamFormat(&format);
+        // Default to 48 kHz (index 1 in formats[]).
+        ret = stream->SetCurrentStreamFormat(&formats[1]);
         if (ret != kIOReturnSuccess) {
             os_log(OS_LOG_DEFAULT,
                    "ApolloDriver: SetCurrentStreamFormat failed: 0x%x", ret);
@@ -992,9 +1041,9 @@ IMPL(ApolloDriver, Start)
             break;
         }
         ivars->audioStreamCreated = 1;
+        dev->SetOutputStream(stream.get());
 
-        double rates[] = { 48000.0 };
-        ret = dev->SetAvailableSampleRates(rates, 1);
+        ret = dev->SetAvailableSampleRates(kSampleRates, 6);
         if (ret != kIOReturnSuccess) {
             os_log(OS_LOG_DEFAULT,
                    "ApolloDriver: SetAvailableSampleRates failed: 0x%x", ret);

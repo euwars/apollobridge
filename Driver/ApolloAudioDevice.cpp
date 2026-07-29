@@ -12,18 +12,20 @@
 #include "ApolloShared.h"
 
 static constexpr uint32_t kRingFrames = 8192;
-static constexpr uint32_t kSampleRate = 48000;
+static constexpr double   kDefaultSampleRate = 48000.0;
 static constexpr uint64_t kTimerIntervalNs = 5ull * 1000ull * 1000ull; // 5 ms
 
 struct ApolloAudioDevice_IVars
 {
     ApolloDriver          *apolloDriver;
+    IOUserAudioStream     *outputStream; // non-retained; owned by driver/playStream
     IODispatchQueue       *timerQueue;
     IOTimerDispatchSource *timer;
     uint32_t               lastPos;
     uint64_t               wrapCount;
     uint64_t               publishedWraps;
     uint64_t               anchorHost;
+    double                 sampleRate;       // current rate for ZTS (Hz)
     double                 ticksPerFrame;
     uint64_t               timerIntervalTicks; // 5 ms in mach absolute time
     // Audio timing path counters (exposed via ApolloDiag)
@@ -72,6 +74,7 @@ ApolloAudioDevice::init(IOUserAudioDriver *in_driver,
     if (ivars == nullptr) {
         return false;
     }
+    ivars->sampleRate = kDefaultSampleRate;
 
     // Create timer once in init (Apple SimpleAudioDevice: GetWorkQueue + Create).
     OSSharedPtr<IODispatchQueue> work_queue = GetWorkQueue();
@@ -195,6 +198,82 @@ ApolloAudioDevice::SetApolloDriver(ApolloDriver *driver)
 }
 
 void
+ApolloAudioDevice::SetOutputStream(IOUserAudioStream *stream)
+{
+    if (ivars != nullptr) {
+        ivars->outputStream = stream;
+    }
+}
+
+kern_return_t
+ApolloAudioDevice::HandleChangeSampleRate(double in_sample_rate)
+{
+    kern_return_t ret;
+
+    os_log(OS_LOG_DEFAULT, "ApolloAudio: HandleChangeSampleRate %.1f",
+           in_sample_rate);
+
+    if (ivars == nullptr || ivars->apolloDriver == nullptr) {
+        return kIOReturnNotReady;
+    }
+
+    // Program hardware first; on failure leave HAL state unchanged.
+    ret = apolloDriverChangeRate(ivars->apolloDriver, in_sample_rate);
+    if (ret != kIOReturnSuccess) {
+        os_log(OS_LOG_DEFAULT,
+               "ApolloAudio: HandleChangeSampleRate hw failed: 0x%x (keeping old rate)",
+               ret);
+        return ret;
+    }
+
+    ret = SetSampleRate(in_sample_rate);
+    if (ret != kIOReturnSuccess) {
+        os_log(OS_LOG_DEFAULT,
+               "ApolloAudio: SetSampleRate failed: 0x%x after hw change", ret);
+        return ret;
+    }
+
+    // Update ZTS conversion so ticksPerFrame matches the new rate.
+    ivars->sampleRate = in_sample_rate;
+    UpdateTimers();
+    return kIOReturnSuccess;
+}
+
+kern_return_t
+ApolloAudioDevice::PerformDeviceConfigurationChange(uint64_t action, OSObject *info)
+{
+    kern_return_t ret;
+
+    switch (action) {
+    default:
+        ret = super::PerformDeviceConfigurationChange(action, info);
+        break;
+    }
+
+    // After a successful change, push the new rate onto the output stream.
+    if (ret == kIOReturnSuccess && ivars != nullptr && ivars->outputStream != nullptr) {
+        double newRate = GetSampleRate();
+        if (newRate > 0.0) {
+            (void)ivars->outputStream->DeviceSampleRateChanged(newRate);
+            // Keep ZTS cache in sync if HandleChangeSampleRate already set it;
+            // also covers paths that only go through super.
+            if (ivars->sampleRate != newRate) {
+                ivars->sampleRate = newRate;
+                UpdateTimers();
+            }
+        }
+    }
+
+    return ret;
+}
+
+kern_return_t
+ApolloAudioDevice::AbortDeviceConfigurationChange(uint64_t action, OSObject *info)
+{
+    return super::AbortDeviceConfigurationChange(action, info);
+}
+
+void
 ApolloAudioDevice::CopyAudioCounters(void *out)
 {
     auto *c = static_cast<ApolloAudioCounters *>(out);
@@ -272,9 +351,14 @@ ApolloAudioDevice::UpdateTimers()
     struct mach_timebase_info timebase_info = {};
     mach_timebase_info(&timebase_info);
 
-    // Host ticks per audio frame at 48000 Hz.
+    // Host ticks per audio frame at the current sample rate.
+    double rate = ivars->sampleRate;
+    if (rate <= 0.0) {
+        rate = kDefaultSampleRate;
+        ivars->sampleRate = rate;
+    }
     double ticks_per_frame =
-        static_cast<double>(NSEC_PER_SEC) / static_cast<double>(kSampleRate);
+        static_cast<double>(NSEC_PER_SEC) / rate;
     ticks_per_frame =
         (ticks_per_frame * static_cast<double>(timebase_info.denom)) /
         static_cast<double>(timebase_info.numer);

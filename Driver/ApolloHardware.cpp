@@ -554,6 +554,127 @@ ApolloHW::setClockAfterTransport(uint32_t rateIndex)
     return kIOReturnSuccess;
 }
 
+// Rate index 1..6 → 44100/48000/88200/96000/176400/192000. 0 = unsupported.
+uint32_t
+ApolloHW::rateIndexForHz(double hz)
+{
+    static const double kRates[] = {
+        44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0
+    };
+
+    for (uint32_t i = 0; i < 6; i++) {
+        double diff = hz - kRates[i];
+        if (diff < 0.0) {
+            diff = -diff;
+        }
+        // Accept within 0.5 Hz (HAL may pass exact doubles).
+        if (diff < 0.5) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+// FRAME_CFG pos_offset: 1x rates → 0x08, 2x → 0x10, 4x → 0x20.
+uint32_t
+ApolloHW::frameCfgForRateIndex(uint32_t idx)
+{
+    if (idx <= 2) {
+        return 0x08;
+    }
+    if (idx <= 4) {
+        return 0x10;
+    }
+    return 0x20;
+}
+
+// Device-reported locked sample rate (Hz) at notif bank +0x5C.
+uint32_t
+ApolloHW::reportedClockHz()
+{
+    return rd(notif(kNotifOffClockHz));
+}
+
+// Soft transport restart + clock reprogram (mirrors Linux reconnect path).
+kern_return_t
+ApolloHW::changeSampleRate(uint32_t rateIndex)
+{
+    static const double kExpectedHz[] = {
+        0.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0
+    };
+    uint32_t frameCtr, reported, fence;
+    kern_return_t ret;
+    double expected, err;
+
+    if (bar == nullptr) {
+        return kIOReturnNoDevice;
+    }
+    if (rateIndex < 1 || rateIndex > 6) {
+        return kIOReturnBadArgument;
+    }
+
+    os_log(OS_LOG_DEFAULT, "ApolloHW: changeSampleRate rateIdx=%u", rateIndex);
+
+    // Stop transport.
+    wr(kRegAxControl, 0);
+    IOSleep(2);
+
+    // Reconfigure frame size for the rate family, then arm.
+    wr(kRegAxFrameCfg, frameCfgForRateIndex(rateIndex));
+    wr(kRegAxControl, kAxCtrlDmaEn);
+    fence = rd(kRegAxFence);
+    if (fence == 0xFFFFFFFFu) {
+        return kIOReturnNoDevice;
+    }
+    // FPGA needs >=1 ms between arm and start.
+    IOSleep(2);
+    wr(kRegAxControl, kAxCtrlStartExt);
+
+    // Poll FRAME_CTR non-zero (10 tries, 2 ms each).
+    frameCtr = 0;
+    for (uint32_t i = 0; i < 10; i++) {
+        frameCtr = rd(kRegAxFrameCtr);
+        if (frameCtr == 0xFFFFFFFFu) {
+            return kIOReturnNoDevice;
+        }
+        if (frameCtr != 0) {
+            break;
+        }
+        IOSleep(2);
+    }
+    if (frameCtr == 0) {
+        os_log(OS_LOG_DEFAULT, "ApolloHW: changeSampleRate FRAME_CTR timeout");
+        return kIOReturnTimeout;
+    }
+
+    ret = setClockAfterTransport(rateIndex);
+    if (ret != kIOReturnSuccess) {
+        return ret;
+    }
+
+    // Verify device locked rate matches expected within 1%.
+    reported = reportedClockHz();
+    if (reported == 0xFFFFFFFFu) {
+        return kIOReturnNoDevice;
+    }
+    expected = kExpectedHz[rateIndex];
+    err = static_cast<double>(reported) - expected;
+    if (err < 0.0) {
+        err = -err;
+    }
+    if (expected <= 0.0 || (err / expected) > 0.01) {
+        os_log(OS_LOG_DEFAULT,
+               "ApolloHW: changeSampleRate verify fail reported=%u expected=%.0f",
+               reported, expected);
+        return kIOReturnIOError;
+    }
+
+    os_log(OS_LOG_DEFAULT,
+           "ApolloHW: changeSampleRate ok rateIdx=%u reported=%u FRAME_CTR=0x%08x",
+           rateIndex, reported, frameCtr);
+    return kIOReturnSuccess;
+}
+
 kern_return_t
 ApolloHW::prepareTransport(uint32_t rateIndex)
 {

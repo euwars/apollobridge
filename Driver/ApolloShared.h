@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <DriverKit/IOReturn.h>
 
 class ApolloDriver;
 
@@ -56,6 +57,9 @@ struct ApolloDiag {
     // Playback DMA ring sample stats (append at END)
     uint32_t ringPeak[8];
     uint32_t ringNonZeroFrames;
+    // Multi-rate diag (append at END)
+    uint32_t reportedClockHz;   // notif(0x5C) device-reported locked rate
+    uint32_t currentRateIndex;  // 1..6 (44100..192000), 0 if unknown
 };
 
 // Audio timing counters (filled from ApolloAudioDevice ivars).
@@ -95,3 +99,5 @@ void     apolloDriverAudioCounters(ApolloDriver *drv, ApolloAudioCounters *out);
 void     apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,
                                uint32_t *nonZeroFrames);
 void     apolloDriverZeroRing(ApolloDriver *drv);
+kern_return_t apolloDriverChangeRate(ApolloDriver *drv, double hz);
+uint32_t apolloDriverCurrentRateIndex(ApolloDriver *drv);

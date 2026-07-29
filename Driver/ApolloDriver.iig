@@ -1,11 +1,11 @@
 #ifndef ApolloDriver_h
 #define ApolloDriver_h
 
-#include <DriverKit/IOService.iig>
+#include <AudioDriverKit/IOUserAudioDriver.iig>
 #include <DriverKit/IOUserClient.iig>
 #include <PCIDriverKit/IOPCIDevice.iig>
 
-class ApolloDriver: public IOService
+class ApolloDriver: public IOUserAudioDriver
 {
 public:
     virtual bool

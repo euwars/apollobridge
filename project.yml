@@ -49,6 +49,7 @@ targets:
           - "*.entitlements"
     dependencies:
       - sdk: PCIDriverKit.framework
+      - sdk: AudioDriverKit.framework
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollodrv.driver
       PRODUCT_NAME: com.nazifi.apollodrv.driver

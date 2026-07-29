@@ -1,0 +1,40 @@
+#ifndef ApolloAudioDevice_h
+#define ApolloAudioDevice_h
+
+#include <DriverKit/OSSharedPtr.h>
+#include <AudioDriverKit/IOUserAudioDevice.iig>
+
+class ApolloDriver;
+
+/*!
+ * Output-only IOUserAudioDevice for the Apollo Twin X DMA playback ring.
+ * Hardware transport start/stop is out of scope for this step.
+ */
+class LOCALONLY ApolloAudioDevice: public IOUserAudioDevice
+{
+public:
+    static OSSharedPtr<ApolloAudioDevice> Create(IOUserAudioDriver * in_driver,
+                                                 bool in_supports_prewarming,
+                                                 OSString * in_device_uid,
+                                                 OSString * in_model_uid,
+                                                 OSString * in_manufacturer_uid,
+                                                 uint32_t in_zero_timestamp_period);
+
+    virtual bool init(IOUserAudioDriver * in_driver,
+                      bool in_supports_prewarming,
+                      OSString * in_device_uid,
+                      OSString * in_model_uid,
+                      OSString * in_manufacturer_uid,
+                      uint32_t in_zero_timestamp_period) override;
+
+    virtual void free(void) override;
+
+    virtual kern_return_t StartIO(IOUserAudioStartStopFlags flags) override;
+
+    virtual kern_return_t StopIO(IOUserAudioStartStopFlags flags) override;
+
+    /*! Stash owning ApolloDriver for later hardware transport start/stop. */
+    void SetApolloDriver(ApolloDriver * driver);
+};
+
+#endif /* ApolloAudioDevice_h */

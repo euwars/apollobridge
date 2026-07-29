@@ -1,4 +1,5 @@
 #include <os/log.h>
+#include <string.h>
 #include <DriverKit/IOLib.h>
 #include <DriverKit/IOMemoryDescriptor.h>
 #include <DriverKit/IOMemoryMap.h>
@@ -6,11 +7,19 @@
 #include <DriverKit/OSArray.h>
 #include <DriverKit/OSDictionary.h>
 #include <DriverKit/OSNumber.h>
+#include <DriverKit/OSSharedPtr.h>
 #include <DriverKit/OSString.h>
 #include <PCIDriverKit/PCIDriverKit.h>
+#include <AudioDriverKit/AudioDriverKit.h>
 
 #include "ApolloDriver.h"
+#include "ApolloAudioDevice.h"
+#include "ApolloDMA.h"
 #include "ApolloShared.h"
+
+using namespace AudioDriverKit;
+
+static constexpr uint32_t kRingFrames = 8192;
 
 struct ApolloDriver_IVars
 {
@@ -18,6 +27,11 @@ struct ApolloDriver_IVars
     IOMemoryMap  *barMap;
     uint64_t      barBase;
     uint64_t      barLength;
+
+    ApolloDMABuffer                     playBuf;
+    OSSharedPtr<ApolloAudioDevice>      audioDevice;
+    OSSharedPtr<IOUserAudioStream>      playStream;
+    char                                audioFailReason[128];
 };
 
 static inline uint32_t
@@ -277,6 +291,11 @@ ApolloDriver::init(void)
 void
 ApolloDriver::free(void)
 {
+    if (ivars != nullptr) {
+        ivars->audioDevice.reset();
+        ivars->playStream.reset();
+        apolloDMAFree(&ivars->playBuf);
+    }
     IOSafeDeleteNULL(ivars, ApolloDriver_IVars, 1);
     super::free();
 }
@@ -364,6 +383,139 @@ IMPL(ApolloDriver, Start)
         return ret;
     }
 
+    // Audio path: publish CoreAudio output device backed by the Twin X DMA ring.
+    // Any audio failure is logged but Start still succeeds so PCI/diag keeps working.
+    do {
+        ret = apolloDMAAlloc(ivars->pciDevice, (uint64_t)kRingFrames * 8u * 4u,
+                             &ivars->playBuf);
+        if (ret != kIOReturnSuccess || ivars->playBuf.md == nullptr) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: play ring alloc failed: 0x%x", ret);
+            strlcpy(ivars->audioFailReason, "play ring alloc failed",
+                    sizeof(ivars->audioFailReason));
+            break;
+        }
+
+        OSSharedPtr<OSString> deviceUID =
+            OSSharedPtr(OSString::withCString("ApolloTwinX"), OSNoRetain);
+        OSSharedPtr<OSString> modelUID =
+            OSSharedPtr(OSString::withCString("Apollo Twin X"), OSNoRetain);
+        OSSharedPtr<OSString> manufacturerUID =
+            OSSharedPtr(OSString::withCString("Universal Audio"), OSNoRetain);
+        if (!deviceUID || !modelUID || !manufacturerUID) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: audio string alloc failed");
+            strlcpy(ivars->audioFailReason, "audio string alloc failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+
+        auto dev = ApolloAudioDevice::Create(this, false,
+                                             deviceUID.get(),
+                                             modelUID.get(),
+                                             manufacturerUID.get(),
+                                             kRingFrames);
+        if (!dev) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: ApolloAudioDevice::Create failed");
+            strlcpy(ivars->audioFailReason, "ApolloAudioDevice::Create failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+        dev->SetApolloDriver(this);
+
+        OSSharedPtr<OSString> deviceName =
+            OSSharedPtr(OSString::withCString("Apollo Twin X"), OSNoRetain);
+        if (deviceName) {
+            dev->SetName(deviceName.get());
+        }
+
+        auto stream = IOUserAudioStream::Create(this,
+                                                IOUserAudioStreamDirection::Output,
+                                                ivars->playBuf.md);
+        if (!stream) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: IOUserAudioStream::Create failed");
+            strlcpy(ivars->audioFailReason, "IOUserAudioStream::Create failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+
+        IOUserAudioStreamBasicDescription format = {};
+        format.mSampleRate       = 48000.0;
+        format.mFormatID         = IOUserAudioFormatID::LinearPCM;
+        format.mFormatFlags      = static_cast<IOUserAudioFormatFlags>(
+            FormatFlagIsSignedInteger |
+            FormatFlagsNativeEndian |
+            FormatFlagIsPacked);
+        format.mBytesPerPacket   = 32;
+        format.mFramesPerPacket  = 1;
+        format.mBytesPerFrame    = 32;
+        format.mChannelsPerFrame = 8;
+        format.mBitsPerChannel   = 32;
+        format.mReserved         = 0;
+
+        ret = stream->SetAvailableStreamFormats(&format, 1);
+        if (ret != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloDriver: SetAvailableStreamFormats failed: 0x%x", ret);
+            strlcpy(ivars->audioFailReason, "SetAvailableStreamFormats failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+        ret = stream->SetCurrentStreamFormat(&format);
+        if (ret != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloDriver: SetCurrentStreamFormat failed: 0x%x", ret);
+            strlcpy(ivars->audioFailReason, "SetCurrentStreamFormat failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+
+        ret = dev->AddStream(stream.get());
+        if (ret != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: AddStream failed: 0x%x", ret);
+            strlcpy(ivars->audioFailReason, "AddStream failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+
+        double rates[] = { 48000.0 };
+        ret = dev->SetAvailableSampleRates(rates, 1);
+        if (ret != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloDriver: SetAvailableSampleRates failed: 0x%x", ret);
+            strlcpy(ivars->audioFailReason, "SetAvailableSampleRates failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+        ret = dev->SetSampleRate(48000.0);
+        if (ret != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: SetSampleRate failed: 0x%x", ret);
+            strlcpy(ivars->audioFailReason, "SetSampleRate failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+
+        ret = AddObject(dev.get());
+        if (ret != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: AddObject failed: 0x%x", ret);
+            strlcpy(ivars->audioFailReason, "AddObject failed",
+                    sizeof(ivars->audioFailReason));
+            apolloDMAFree(&ivars->playBuf);
+            break;
+        }
+
+        ivars->audioDevice = dev;
+        ivars->playStream  = stream;
+        os_log(OS_LOG_DEFAULT,
+               "ApolloDriver: audio device published (8192 frames, 8ch S32 @ 48k)");
+    } while (0);
+
     RegisterService();
     return kIOReturnSuccess;
 }
@@ -372,6 +524,13 @@ kern_return_t
 IMPL(ApolloDriver, Stop)
 {
     if (ivars != nullptr) {
+        if (ivars->audioDevice) {
+            RemoveObject(ivars->audioDevice.get());
+            ivars->audioDevice.reset();
+        }
+        ivars->playStream.reset();
+        apolloDMAFree(&ivars->playBuf);
+
         if (ivars->barMap != nullptr) {
             ivars->barMap->release();
             ivars->barMap = nullptr;
@@ -394,7 +553,10 @@ IMPL(ApolloDriver, NewUserClient)
     IOService *client = nullptr;
     kern_return_t ret;
 
-    (void)type;
+    // CoreAudio host connection — required for IOUserAudioDriver.
+    if (type == kIOUserAudioDriverUserClientType) {
+        return NewUserClient(type, userClient, SUPERDISPATCH);
+    }
 
     ret = IOService::Create(this, "UserClientProperties", &client);
     if (ret != kIOReturnSuccess) {

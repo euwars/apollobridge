@@ -194,6 +194,14 @@ engine mid-transfer and permanently stalls the ring).
 `POSITION (+0x28)` reads back how many entries the DSP consumed — after a
 connect it should read 1. This is our success signal.
 
+### Ring allocation sizes
+- entry = 16 B, page = 4096 B ⇒ **256 entries/page**, max 4 pages/ring.
+- DSP 0 cmd ring = **4 pages** (firmware DMA refs); all other cmd rings and every
+  response ring = **1 page**.
+- DSP count comes from `EXT_CAPS 0x2234` bits [15:8] on fw_v2 (bit 31 of FPGA rev
+  0x2218 set). On fw_v1 it is 4 for x4-QUAD, else 1. **Read it, don't assume** —
+  Twin X's count is unverified.
+
 ### Ring-connect (Twin X path), from `ua_dsp_connect_all`
 ```
 Phase 1, for each DSP i:  ring_program(cmd ring)

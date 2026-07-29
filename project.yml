@@ -4,7 +4,6 @@ options:
   createIntermediateGroups: true
   deploymentTarget:
     macOS: "26.0"
-    DriverKit: "24.0"
 
 settings:
   DEVELOPMENT_TEAM: J5UK95DSK5
@@ -42,8 +41,7 @@ targets:
 
   com.nazifi.apollodrv.driver:
     type: driver-extension
-    platform: DriverKit
-    deploymentTarget: "24.0"
+    platform: macOS
     sources:
       - path: Driver
         excludes:
@@ -53,6 +51,7 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollodrv.driver
       PRODUCT_NAME: com.nazifi.apollodrv.driver
       SDKROOT: driverkit
+      DRIVERKIT_DEPLOYMENT_TARGET: "24.0"
       INFOPLIST_FILE: Driver/Info.plist
       CODE_SIGN_ENTITLEMENTS: Driver/ApolloDriver.entitlements
       CODE_SIGNING_ALLOWED: YES

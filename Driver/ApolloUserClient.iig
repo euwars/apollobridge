@@ -1,0 +1,29 @@
+#ifndef ApolloUserClient_h
+#define ApolloUserClient_h
+
+#include <DriverKit/IOUserClient.iig>
+
+// ApolloDiag layout is defined in ApolloShared.h (mirrored by Tools/apollodiag.swift).
+
+class ApolloUserClient : public IOUserClient
+{
+public:
+    virtual bool
+    init(void) override;
+
+    virtual void
+    free(void) override;
+
+    virtual kern_return_t
+    Start(IOService * provider) override;
+
+    virtual kern_return_t
+    Stop(IOService * provider) override;
+
+    virtual kern_return_t
+    ExternalMethod(uint64_t selector, IOUserClientMethodArguments * args,
+                    const IOUserClientMethodDispatch * dispatch,
+                    OSObject * target, void * reference) override;
+};
+
+#endif /* ApolloUserClient_h */

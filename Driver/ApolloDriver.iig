@@ -2,6 +2,7 @@
 #define ApolloDriver_h
 
 #include <DriverKit/IOService.iig>
+#include <DriverKit/IOUserClient.iig>
 #include <PCIDriverKit/IOPCIDevice.iig>
 
 class ApolloDriver: public IOService
@@ -18,6 +19,9 @@ public:
 
     virtual kern_return_t
     Stop(IOService * provider) override;
+
+    virtual kern_return_t
+    NewUserClient(uint32_t type, IOUserClient ** userClient) override;
 };
 
 #endif /* ApolloDriver_h */

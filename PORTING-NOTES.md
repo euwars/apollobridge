@@ -168,7 +168,44 @@ Master order (from `ua_dsp_init_and_load`, `docs/initialization`):
 8. FPGA needs ≥1 ms between ARM write (CTRL=1) and START write — back-to-back
    register writes are silently ignored. 50 ms settle after DMA reset pulses.
 
-## DSP ring protocol
+## DSP ring protocol — CORRECTED (entries live in HOST memory, not BAR0)
+
+The BAR0 bank block (0x2000 + i*0x80 for DSP 0-3) is only a *register* block that
+points at host DMA pages. Layout within a ring register block:
+```
++0x00/04 PAGE0 lo/hi   +0x08/0C PAGE1   +0x10/14 PAGE2   +0x18/1C PAGE3
++0x20    WRITE_PTR     +0x24    DOORBELL          +0x28   POSITION (HW, read)
+cmd ring = bank + 0x00 ; resp ring = bank + 0x40
+```
+Each ring needs up to 4 host DMA pages of 4 KiB; entries are 16 bytes, so
+256 entries/page. `ring_program(ring_base)`:
+1. write page addrs lo/hi for pages 0..3 (zero for unused),
+2. write **WRITE_PTR = 0 only — never write DOORBELL=0 during init**, that wedges
+   the FPGA so it ignores all later entries,
+3. read back page addrs to verify, then zero the pages.
+
+`put_entry`: write the 16-byte entry into host page
+`page[write_ptr / 256] + (write_ptr % 256)*16`, then `write_ptr++`.
+
+`doorbell`: memory barrier, then **DOORBELL (+0x24) = write_ptr**, then
+**WRITE_PTR (+0x20) = write_ptr** (that order; reversed order resets the DMA
+engine mid-transfer and permanently stalls the ring).
+
+`POSITION (+0x28)` reads back how many entries the DSP consumed — after a
+connect it should read 1. This is our success signal.
+
+### Ring-connect (Twin X path), from `ua_dsp_connect_all`
+```
+Phase 1, for each DSP i:  ring_program(cmd ring)
+                          put_entry {0x00230002, 1, 0, 0}
+                          doorbell ; sleep 5-10 ms ; POSITION should read 1
+sleep 1-2 ms
+Phase 2, DSP 0 only:      ring_program(cmd ring)
+                          put_entry {0x00100002, 0, 0, 0}
+                          doorbell ; sleep 5-10 ms ; POSITION should read 1
+```
+
+## DSP ring protocol (legacy summary)
 
 16-byte entries: inline `{cmd, param, 0, 0}` or DMA-ref
 `{size|BIT31, 0, addr_lo, addr_hi}`. **Doorbell order:** entries → barrier →

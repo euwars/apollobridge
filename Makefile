@@ -2,7 +2,7 @@ APP  := build/Build/Products/Debug/ApolloInstaller.app
 DEXT := $(APP)/Contents/Library/SystemExtensions/com.nazifi.apollodrv.driver.dext
 ID   := Apple Development: farzad nazifi (EQW6L9224X)
 
-.PHONY: gen build install uninstall clean verify
+.PHONY: gen build install uninstall clean verify diag
 
 gen:
 	xcodegen generate
@@ -26,3 +26,9 @@ clean:
 verify:
 	systemextensionsctl list | grep apollodrv
 	ioreg -n 'pci1a00,2' -r -d 2 | head -30
+
+diag:
+	mkdir -p build
+	swiftc -framework IOKit -o build/apollodiag Tools/apollodiag.swift
+	build/apollodiag
+

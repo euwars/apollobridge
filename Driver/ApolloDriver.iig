@@ -2,12 +2,16 @@
 #define ApolloDriver_h
 
 #include <DriverKit/IOService.iig>
+#include <PCIDriverKit/IOPCIDevice.iig>
 
 class ApolloDriver: public IOService
 {
 public:
     virtual bool
     init(void) override;
+
+    virtual void
+    free(void) override;
 
     virtual kern_return_t
     Start(IOService * provider) override;

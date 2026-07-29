@@ -21,7 +21,7 @@
 using namespace AudioDriverKit;
 
 static constexpr uint32_t kRingFrames = 8192;
-static constexpr uint64_t kRingBytes  = 4ull * 1024 * 1024; // 4 MiB SG region
+static constexpr uint64_t kRingBytes  = 256ull * 1024; // ring = 8192 frames * 8ch * 4B
 static constexpr uint32_t kSgPages    = 1024;
 
 struct ApolloDriver_IVars
@@ -479,8 +479,8 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
             ivars->cmdRingBufs[i].segCount < pages) {
             os_log(OS_LOG_DEFAULT, "ApolloDriver: cmd ring %u alloc failed: 0x%x",
                    i, ret);
-            strlcpy(ivars->audioFailReason, "bringup:3-cmdRings-fail",
-                    sizeof(ivars->audioFailReason));
+            snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
+                     "cmd%u:%s", i, gApolloDMALastError);
             return;
         }
         fillCmdRing(&ivars->cmdRings[i], &ivars->cmdRingBufs[i], pages);
@@ -500,8 +500,8 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
     if (ret != kIOReturnSuccess || ivars->recBuf.segCount < kSgPages) {
         os_log(OS_LOG_DEFAULT, "ApolloDriver: rec ring alloc failed: 0x%x segs=%u",
                ret, ivars->recBuf.segCount);
-        strlcpy(ivars->audioFailReason, "bringup:4-recBuf-fail",
-                sizeof(ivars->audioFailReason));
+        snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
+                 "rec:%s", gApolloDMALastError);
         return;
     }
     ivars->bringupStage = 4;
@@ -723,8 +723,7 @@ IMPL(ApolloDriver, Start)
         if (ret != kIOReturnSuccess || ivars->playBuf.md == nullptr) {
             os_log(OS_LOG_DEFAULT, "ApolloDriver: play ring alloc failed: 0x%x", ret);
             snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
-                     "play ring alloc failed ret=0x%x md=%d", ret,
-                     ivars->playBuf.md != nullptr);
+                     "play:%s", gApolloDMALastError);
             break;
         }
 

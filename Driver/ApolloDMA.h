@@ -11,7 +11,9 @@
 
 struct ApolloDMABuffer {
     IOBufferMemoryDescriptor *md;
-    IODMACommand             *dma;
+    IODMACommand             *dma;          // alias of dmaCmds[0] when mapped
+    IODMACommand             *dmaCmds[16];  // one IODMACommand per PrepareForDMA chunk
+    uint32_t                  dmaCmdCount;
     void                     *cpu;
     uint64_t                  length;
     uint64_t                  segAddrs[1024]; // device addresses of each 4KiB page

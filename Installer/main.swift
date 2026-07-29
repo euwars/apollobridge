@@ -19,7 +19,10 @@ final class ExtensionRequestDelegate: NSObject, OSSystemExtensionRequestDelegate
 
     func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
         print("didFinishWithResult: \(result.rawValue)")
-        exit(0)
+        // Stay alive: replacing an active dext needs this process (the request
+        // delegate) around while the old copy is torn down. Exiting here leaves
+        // the previous version wedged in "terminating for upgrade via delegate".
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { exit(0) }
     }
 
     func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {

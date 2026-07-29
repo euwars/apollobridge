@@ -127,6 +127,12 @@ struct ApolloDiag {
     // Multi-rate diag (append at END — keep in sync with ApolloShared.h)
     var reportedClockHz: UInt32 = 0
     var currentRateIndex: UInt32 = 0
+    // Rate-change instrumentation (append at END — keep in sync with ApolloShared.h)
+    var rateChangeCount: UInt32 = 0
+    var lastRateRequestedHz: UInt32 = 0
+    var lastRateResult: UInt32 = 0
+    var lastRateStage: UInt32 = 0
+    var reportedHzAfterChange: UInt32 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -280,6 +286,11 @@ func main() {
     print("ringNonZeroFrames=\(diag.ringNonZeroFrames)")
     print("reportedClockHz=\(diag.reportedClockHz)")
     print("currentRateIndex=\(diag.currentRateIndex)")
+    print("rateChangeCount=\(diag.rateChangeCount)")
+    print("lastRateRequestedHz=\(diag.lastRateRequestedHz)")
+    print("lastRateResult=0x\(String(diag.lastRateResult, radix: 16))")
+    print("lastRateStage=\(diag.lastRateStage)")
+    print("reportedHzAfterChange=\(diag.reportedHzAfterChange)")
 }
 
 main()

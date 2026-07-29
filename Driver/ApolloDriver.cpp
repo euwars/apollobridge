@@ -51,6 +51,12 @@ struct ApolloDriver_IVars
     uint32_t                            audioDeviceCreated;
     uint32_t                            audioStreamCreated;
     uint32_t                            currentRateIndex; // 1..6 after bring-up / rate change
+    // Rate-change instrumentation (ApolloDiag)
+    uint32_t                            rateChangeCount;
+    uint32_t                            lastRateRequestedHz;
+    uint32_t                            lastRateResult;
+    uint32_t                            lastRateStage;
+    uint32_t                            reportedHzAfterChange;
 };
 
 static inline uint32_t
@@ -319,16 +325,23 @@ kern_return_t
 apolloDriverChangeRate(ApolloDriver *drv, double hz)
 {
     ApolloHW hw = {};
-    uint32_t rateIndex;
+    uint32_t rateIndex, stage = 0, reported = 0;
+    uint32_t previousRateIndex;
     kern_return_t ret;
 
     if (drv == nullptr || drv->ivars == nullptr || drv->ivars->barBase == 0) {
         return kIOReturnNoDevice;
     }
 
+    drv->ivars->rateChangeCount++;
+    drv->ivars->lastRateRequestedHz = (uint32_t)(hz + 0.5);
+
     rateIndex = ApolloHW::rateIndexForHz(hz);
     if (rateIndex == 0) {
         os_log(OS_LOG_DEFAULT, "ApolloDriver: changeRate unsupported hz=%.1f", hz);
+        drv->ivars->lastRateResult = (uint32_t)kIOReturnUnsupported;
+        drv->ivars->lastRateStage = 0;
+        drv->ivars->reportedHzAfterChange = 0;
         return kIOReturnUnsupported;
     }
 
@@ -340,7 +353,11 @@ apolloDriverChangeRate(ApolloDriver *drv, double hz)
     hw.recCh      = 8;
     hw.ringFrames = kRingFrames;
 
-    ret = hw.changeSampleRate(rateIndex);
+    previousRateIndex = drv->ivars->currentRateIndex;
+    ret = hw.changeSampleRate(rateIndex, previousRateIndex, &stage, &reported);
+    drv->ivars->lastRateResult = (uint32_t)ret;
+    drv->ivars->lastRateStage = stage;
+    drv->ivars->reportedHzAfterChange = reported;
     if (ret == kIOReturnSuccess) {
         drv->ivars->currentRateIndex = rateIndex;
     }
@@ -354,6 +371,58 @@ apolloDriverCurrentRateIndex(ApolloDriver *drv)
         return 0;
     }
     return drv->ivars->currentRateIndex;
+}
+
+void
+apolloDriverGetRateChangeDiag(ApolloDriver *drv,
+                              uint32_t *rateChangeCount,
+                              uint32_t *lastRateRequestedHz,
+                              uint32_t *lastRateResult,
+                              uint32_t *lastRateStage,
+                              uint32_t *reportedHzAfterChange)
+{
+    if (rateChangeCount != nullptr) {
+        *rateChangeCount = 0;
+    }
+    if (lastRateRequestedHz != nullptr) {
+        *lastRateRequestedHz = 0;
+    }
+    if (lastRateResult != nullptr) {
+        *lastRateResult = 0;
+    }
+    if (lastRateStage != nullptr) {
+        *lastRateStage = 0;
+    }
+    if (reportedHzAfterChange != nullptr) {
+        *reportedHzAfterChange = 0;
+    }
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return;
+    }
+    if (rateChangeCount != nullptr) {
+        *rateChangeCount = drv->ivars->rateChangeCount;
+    }
+    if (lastRateRequestedHz != nullptr) {
+        *lastRateRequestedHz = drv->ivars->lastRateRequestedHz;
+    }
+    if (lastRateResult != nullptr) {
+        *lastRateResult = drv->ivars->lastRateResult;
+    }
+    if (lastRateStage != nullptr) {
+        *lastRateStage = drv->ivars->lastRateStage;
+    }
+    if (reportedHzAfterChange != nullptr) {
+        *reportedHzAfterChange = drv->ivars->reportedHzAfterChange;
+    }
+}
+
+void
+apolloDriverSetLastRateResult(ApolloDriver *drv, kern_return_t ret)
+{
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return;
+    }
+    drv->ivars->lastRateResult = (uint32_t)ret;
 }
 
 static void

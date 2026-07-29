@@ -180,6 +180,12 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
         diag->reportedClockHz =
             apolloDriverBarRead32(drv, kRegNotifBase + shift * 4u + 0x5Cu);
         diag->currentRateIndex = apolloDriverCurrentRateIndex(drv);
+        apolloDriverGetRateChangeDiag(drv,
+                                      &diag->rateChangeCount,
+                                      &diag->lastRateRequestedHz,
+                                      &diag->lastRateResult,
+                                      &diag->lastRateStage,
+                                      &diag->reportedHzAfterChange);
     }
 
     return kIOReturnSuccess;

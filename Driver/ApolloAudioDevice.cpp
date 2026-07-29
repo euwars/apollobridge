@@ -218,6 +218,7 @@ ApolloAudioDevice::HandleChangeSampleRate(double in_sample_rate)
     }
 
     // Program hardware first; on failure leave HAL state unchanged.
+    // Instrumentation (rateChangeCount / lastRate*) recorded in apolloDriverChangeRate.
     ret = apolloDriverChangeRate(ivars->apolloDriver, in_sample_rate);
     if (ret != kIOReturnSuccess) {
         os_log(OS_LOG_DEFAULT,
@@ -230,6 +231,7 @@ ApolloAudioDevice::HandleChangeSampleRate(double in_sample_rate)
     if (ret != kIOReturnSuccess) {
         os_log(OS_LOG_DEFAULT,
                "ApolloAudio: SetSampleRate failed: 0x%x after hw change", ret);
+        apolloDriverSetLastRateResult(ivars->apolloDriver, ret);
         return ret;
     }
 

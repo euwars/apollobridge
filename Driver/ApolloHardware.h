@@ -31,6 +31,9 @@ static constexpr uint32_t kRegAxDmaBlksz  = 0x226C; // verified vs ua_apollo.h
 static constexpr uint32_t kRegAxTimerCfg  = 0x2270; // PORTING-NOTES
 static constexpr uint32_t kRegAxFence     = 0x22C0; // fence-read
 
+static constexpr uint32_t kRegMixerSeqWr  = 0x3808; // mixer batch sequence write
+static constexpr uint32_t kRegMixerSeqRd  = 0x380C; // mixer batch sequence read (DSP echo)
+
 static constexpr uint32_t kRegPlaySgBase  = 0x8000;
 static constexpr uint32_t kRegRecSgBase   = 0xA000;
 static constexpr uint32_t kRegNotifBase   = 0xC000;
@@ -124,7 +127,10 @@ struct ApolloHW {
     static uint32_t rateIndexForHz(double hz);          // 0 if unsupported
     static uint32_t frameCfgForRateIndex(uint32_t idx); // 1,2→0x08; 3,4→0x10; 5,6→0x20
     uint32_t      reportedClockHz();                  // notif(0x5C) locked rate
-    kern_return_t changeSampleRate(uint32_t rateIndex); // soft transport restart
+    // Disconnect/reconnect rate change. previousRateIndex used for one-shot restore
+    // on failure. stageOut: 1..9 fail step, 0=success; reportedHzOut: notif clock.
+    kern_return_t changeSampleRate(uint32_t rateIndex, uint32_t previousRateIndex,
+                                   uint32_t *stageOut, uint32_t *reportedHzOut);
 
     kern_return_t prepareTransport(uint32_t rateIndex);
     kern_return_t startTransport();

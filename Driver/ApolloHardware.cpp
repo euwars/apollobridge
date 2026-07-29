@@ -595,45 +595,95 @@ ApolloHW::reportedClockHz()
     return rd(notif(kNotifOffClockHz));
 }
 
-// Soft transport restart + clock reprogram (mirrors Linux reconnect path).
-kern_return_t
-ApolloHW::changeSampleRate(uint32_t rateIndex)
+// One-shot disconnect/reconnect sequence. Sets *stageOut to failing step (1..9)
+// or 0 on success. Does not recurse (caller may restore once).
+static kern_return_t
+changeSampleRateSequence(ApolloHW *hw, uint32_t rateIndex, uint32_t *stageOut)
 {
     static const double kExpectedHz[] = {
         0.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0
     };
-    uint32_t frameCtr, reported, fence;
+    uint32_t frames, frameCtr, reported, fence, status, aceStatus;
     kern_return_t ret;
     double expected, err;
 
-    if (bar == nullptr) {
+    if (stageOut != nullptr) {
+        *stageOut = 0;
+    }
+    if (hw == nullptr || hw->bar == nullptr) {
+        if (stageOut != nullptr) {
+            *stageOut = 1;
+        }
         return kIOReturnNoDevice;
     }
     if (rateIndex < 1 || rateIndex > 6) {
+        if (stageOut != nullptr) {
+            *stageOut = 1;
+        }
         return kIOReturnBadArgument;
     }
 
-    os_log(OS_LOG_DEFAULT, "ApolloHW: changeSampleRate rateIdx=%u", rateIndex);
+    frames = hw->ringFrames != 0 ? hw->ringFrames : 8192;
 
-    // Stop transport.
-    wr(kRegAxControl, 0);
-    IOSleep(2);
+    // 1+2. Soft disconnect, mirroring Linux ua_audio_disconnect(): stop the
+    // transport and interrupts FIRST, and only send the hard AX_DISCONNECT when
+    // the mixer DSP is NOT alive. Per the Linux source, AX_DISCONNECT "kills the
+    // mixer DSP readback, and reconnect alone can't restart it without a full
+    // firmware reload" — and we do not implement firmware loading, so an
+    // unguarded disconnect would need a physical power cycle to recover.
+    if (stageOut != nullptr) {
+        *stageOut = 2;
+    }
+    hw->wr(kRegAxControl, 0);           // stop transport, clear all control bits
+    hw->wr(kRegImr, 0);                 // disable interrupts
+    hw->wr(kRegImrHi, 0);
+    IOSleep(50);                        // let firmware quiesce DMA
 
-    // Reconfigure frame size for the rate family, then arm.
-    wr(kRegAxFrameCfg, frameCfgForRateIndex(rateIndex));
-    wr(kRegAxControl, kAxCtrlDmaEn);
-    fence = rd(kRegAxFence);
+    {
+        uint32_t seqWr = hw->rd(kRegMixerSeqWr);
+        uint32_t seqRd = hw->rd(kRegMixerSeqRd);
+        bool mixerAlive = (seqRd > 0) && (seqRd == seqWr);
+        if (!mixerAlive) {
+            if (stageOut != nullptr) {
+                *stageOut = 1;
+            }
+            hw->wr(kRegAxConnect, 0x10);
+            IOSleep(50);
+        }
+    }
+
+    // 3. frame cfg + re-write BUF_SIZE / DMA_BLKSZ (restart re-reads them)
+    if (stageOut != nullptr) {
+        *stageOut = 3;
+    }
+    hw->wr(kRegAxFrameCfg, ApolloHW::frameCfgForRateIndex(rateIndex));
+    hw->wr(kRegAxBufSize, frames - 1);
+    hw->wr(kRegAxDmaBlksz, ((frames - 1) * 8u) >> 10);
+
+    // 4. arm + fence + >=1 ms
+    if (stageOut != nullptr) {
+        *stageOut = 4;
+    }
+    hw->wr(kRegAxControl, kAxCtrlDmaEn);
+    fence = hw->rd(kRegAxFence);
     if (fence == 0xFFFFFFFFu) {
         return kIOReturnNoDevice;
     }
-    // FPGA needs >=1 ms between arm and start.
     IOSleep(2);
-    wr(kRegAxControl, kAxCtrlStartExt);
 
-    // Poll FRAME_CTR non-zero (10 tries, 2 ms each).
+    // 5. start
+    if (stageOut != nullptr) {
+        *stageOut = 5;
+    }
+    hw->wr(kRegAxControl, kAxCtrlStartExt);
+
+    // 6. poll FRAME_CTR non-zero
+    if (stageOut != nullptr) {
+        *stageOut = 6;
+    }
     frameCtr = 0;
     for (uint32_t i = 0; i < 10; i++) {
-        frameCtr = rd(kRegAxFrameCtr);
+        frameCtr = hw->rd(kRegAxFrameCtr);
         if (frameCtr == 0xFFFFFFFFu) {
             return kIOReturnNoDevice;
         }
@@ -643,17 +693,54 @@ ApolloHW::changeSampleRate(uint32_t rateIndex)
         IOSleep(2);
     }
     if (frameCtr == 0) {
-        os_log(OS_LOG_DEFAULT, "ApolloHW: changeSampleRate FRAME_CTR timeout");
+        os_log(OS_LOG_DEFAULT,
+               "ApolloHW: changeSampleRate FRAME_CTR timeout rateIdx=%u",
+               rateIndex);
         return kIOReturnTimeout;
     }
 
-    ret = setClockAfterTransport(rateIndex);
+    // 7. ACEFACE — required to gate DSP/ring. Timeout non-fatal only if already
+    // connected (status bit21 set).
+    if (stageOut != nullptr) {
+        *stageOut = 7;
+    }
+    aceStatus = 0;
+    ret = hw->acefaceHandshake(&aceStatus);
+    if (ret == kIOReturnNoDevice) {
+        return kIOReturnNoDevice;
+    }
+    if (ret != kIOReturnSuccess) {
+        status = hw->rd(hw->notif(kNotifOffStatus));
+        if (status == 0xFFFFFFFFu) {
+            return kIOReturnNoDevice;
+        }
+        if ((status & (1u << 21)) == 0) {
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloHW: changeSampleRate aceface fail status=0x%08x",
+                   status);
+            return ret;
+        }
+        os_log(OS_LOG_DEFAULT,
+               "ApolloHW: changeSampleRate aceface timeout but connected "
+               "status=0x%08x (continuing)",
+               status);
+    }
+
+    // 8. clock cfg + doorbell + status poll
+    if (stageOut != nullptr) {
+        *stageOut = 8;
+    }
+    ret = hw->setClockAfterTransport(rateIndex);
     if (ret != kIOReturnSuccess) {
         return ret;
     }
 
-    // Verify device locked rate matches expected within 1%.
-    reported = reportedClockHz();
+    // 9. settle + verify reported clock within 1%
+    if (stageOut != nullptr) {
+        *stageOut = 9;
+    }
+    IOSleep(30);
+    reported = hw->reportedClockHz();
     if (reported == 0xFFFFFFFFu) {
         return kIOReturnNoDevice;
     }
@@ -669,9 +756,70 @@ ApolloHW::changeSampleRate(uint32_t rateIndex)
         return kIOReturnIOError;
     }
 
+    if (stageOut != nullptr) {
+        *stageOut = 0;
+    }
     os_log(OS_LOG_DEFAULT,
            "ApolloHW: changeSampleRate ok rateIdx=%u reported=%u FRAME_CTR=0x%08x",
            rateIndex, reported, frameCtr);
+    return kIOReturnSuccess;
+}
+
+// Full disconnect/reconnect rate change with one-shot restore on failure.
+kern_return_t
+ApolloHW::changeSampleRate(uint32_t rateIndex, uint32_t previousRateIndex,
+                           uint32_t *stageOut, uint32_t *reportedHzOut)
+{
+    uint32_t stage = 0;
+    kern_return_t ret;
+
+    if (bar == nullptr) {
+        if (stageOut != nullptr) {
+            *stageOut = 1;
+        }
+        if (reportedHzOut != nullptr) {
+            *reportedHzOut = 0;
+        }
+        return kIOReturnNoDevice;
+    }
+    if (rateIndex < 1 || rateIndex > 6) {
+        if (stageOut != nullptr) {
+            *stageOut = 1;
+        }
+        if (reportedHzOut != nullptr) {
+            *reportedHzOut = reportedClockHz();
+        }
+        return kIOReturnBadArgument;
+    }
+
+    os_log(OS_LOG_DEFAULT,
+           "ApolloHW: changeSampleRate rateIdx=%u prevIdx=%u",
+           rateIndex, previousRateIndex);
+
+    ret = changeSampleRateSequence(this, rateIndex, &stage);
+    if (stageOut != nullptr) {
+        *stageOut = stage;
+    }
+    if (reportedHzOut != nullptr) {
+        *reportedHzOut = reportedClockHz();
+    }
+
+    if (ret != kIOReturnSuccess) {
+        // One restore attempt only — do not recurse; keep original fail stage.
+        if (previousRateIndex >= 1 && previousRateIndex <= 6 &&
+            previousRateIndex != rateIndex) {
+            uint32_t restoreStage = 0;
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloHW: changeSampleRate restore prevIdx=%u after stage=%u err=0x%x",
+                   previousRateIndex, stage, ret);
+            (void)changeSampleRateSequence(this, previousRateIndex, &restoreStage);
+            if (reportedHzOut != nullptr) {
+                *reportedHzOut = reportedClockHz();
+            }
+        }
+        return ret;
+    }
+
     return kIOReturnSuccess;
 }
 

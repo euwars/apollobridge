@@ -60,6 +60,12 @@ struct ApolloDiag {
     // Multi-rate diag (append at END)
     uint32_t reportedClockHz;   // notif(0x5C) device-reported locked rate
     uint32_t currentRateIndex;  // 1..6 (44100..192000), 0 if unknown
+    // Rate-change instrumentation (append at END)
+    uint32_t rateChangeCount;
+    uint32_t lastRateRequestedHz;
+    uint32_t lastRateResult;
+    uint32_t lastRateStage;         // 1..9 fail step, 0=success
+    uint32_t reportedHzAfterChange;
 };
 
 // Audio timing counters (filled from ApolloAudioDevice ivars).
@@ -101,3 +107,10 @@ void     apolloDriverRingStats(ApolloDriver *drv, uint32_t *peakPerCh,
 void     apolloDriverZeroRing(ApolloDriver *drv);
 kern_return_t apolloDriverChangeRate(ApolloDriver *drv, double hz);
 uint32_t apolloDriverCurrentRateIndex(ApolloDriver *drv);
+void     apolloDriverGetRateChangeDiag(ApolloDriver *drv,
+                                       uint32_t *rateChangeCount,
+                                       uint32_t *lastRateRequestedHz,
+                                       uint32_t *lastRateResult,
+                                       uint32_t *lastRateStage,
+                                       uint32_t *reportedHzAfterChange);
+void     apolloDriverSetLastRateResult(ApolloDriver *drv, kern_return_t ret);

@@ -146,6 +146,10 @@ FillDiag(ApolloDriver *drv, ApolloDiag *diag)
                                    &diag->samplePosA, &diag->samplePosB,
                                    &diag->numDsps, &diag->fwV2,
                                    &diag->bringupStage);
+        apolloDriverGetAcefaceDiag(drv,
+                                   &diag->acefaceStatus, &diag->acefaceRet,
+                                   &diag->frameCtrAfterStart,
+                                   &diag->notifStatusFinal);
     }
 
     for (uint32_t i = 0; i < 128; i++) {

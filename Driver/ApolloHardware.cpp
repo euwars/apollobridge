@@ -431,6 +431,64 @@ ApolloHW::bootTransportStart(uint32_t rateIndex)
     return kIOReturnSuccess;
 }
 
+// ACEFACE notification handshake (Linux ua_aceface_handshake +
+// ua_audio_write_connect_config + ua_audio_read_connect_readback).
+// Gates the FPGA ring engine on Twin X; without it DSP ring POSITION stays 0.
+kern_return_t
+ApolloHW::acefaceHandshake(uint32_t *statusOut)
+{
+    uint32_t status = 0;
+
+    if (bar == nullptr) {
+        if (statusOut != nullptr) {
+            *statusOut = 0;
+        }
+        return kIOReturnNoDevice;
+    }
+    if (statusOut == nullptr) {
+        return kIOReturnBadArgument;
+    }
+
+    for (uint32_t retry = 0; retry < 2; retry++) {
+        wr(notif(kNotifOffAceface), 0x0ACEFACEu);
+        wr(kRegAxConnect, 1); // AX_CONNECT = connect
+
+        for (uint32_t poll = 0; poll < 20; poll++) {
+            status = rd(notif(kNotifOffStatus));
+            if (status == 0xFFFFFFFFu) {
+                *statusOut = status;
+                return kIOReturnNoDevice;
+            }
+            if (status & (1u << 21)) { // connect ack
+                // Config write to 0xC000 — NOT bank shifted.
+                wr(0xC000 + 0, 0x0A);      // bank shift
+                wr(0xC000 + 4, 0x17C);     // readback word count
+                for (uint32_t i = 2; i <= 9; i++) {
+                    wr(0xC000 + i * 4, 0);
+                }
+                // Readback is required: firmware treats it as acknowledgement.
+                uint32_t rb = 0;
+                for (uint32_t i = 0; i < 95; i++) {
+                    rb = rd(notif(kNotifOffReadback) + i * 4);
+                }
+                (void)rb;
+                wr(notif(kNotifOffStatus), 0); // clear status (write 0, not W1C)
+                *statusOut = status;
+                os_log(OS_LOG_DEFAULT,
+                       "ApolloHW: acefaceHandshake ok status=0x%08x retry=%u",
+                       status, retry);
+                return kIOReturnSuccess;
+            }
+            IOSleep(50);
+        }
+    }
+
+    *statusOut = status;
+    os_log(OS_LOG_DEFAULT,
+           "ApolloHW: acefaceHandshake timeout status=0x%08x", status);
+    return kIOReturnTimeout;
+}
+
 kern_return_t
 ApolloHW::dmaResetPulse()
 {

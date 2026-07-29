@@ -115,6 +115,7 @@ struct ApolloHW {
     kern_return_t enableDmaEngines(bool fwV2);
     kern_return_t resetDMA(bool fwV2);
     kern_return_t bootTransportStart(uint32_t rateIndex);
+    kern_return_t acefaceHandshake(uint32_t *statusOut);
     kern_return_t dmaResetPulse();
     kern_return_t setClockAfterTransport(uint32_t rateIndex);
 

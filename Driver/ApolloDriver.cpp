@@ -41,6 +41,10 @@ struct ApolloDriver_IVars
     uint32_t                            samplePosA;
     uint32_t                            samplePosB;
     uint32_t                            bankShift;
+    uint32_t                            acefaceStatus;
+    uint32_t                            acefaceRet;
+    uint32_t                            frameCtrAfterStart;
+    uint32_t                            notifStatusFinal;
     OSSharedPtr<ApolloAudioDevice>      audioDevice;
     OSSharedPtr<IOUserAudioStream>      playStream;
     char                                audioFailReason[128];
@@ -173,6 +177,41 @@ apolloDriverGetBringupDiag(ApolloDriver *drv,
     }
     if (bringupStage != nullptr) {
         *bringupStage = drv->ivars->bringupStage;
+    }
+}
+
+void
+apolloDriverGetAcefaceDiag(ApolloDriver *drv,
+                           uint32_t *acefaceStatus, uint32_t *acefaceRet,
+                           uint32_t *frameCtrAfterStart,
+                           uint32_t *notifStatusFinal)
+{
+    if (acefaceStatus != nullptr) {
+        *acefaceStatus = 0;
+    }
+    if (acefaceRet != nullptr) {
+        *acefaceRet = 0;
+    }
+    if (frameCtrAfterStart != nullptr) {
+        *frameCtrAfterStart = 0;
+    }
+    if (notifStatusFinal != nullptr) {
+        *notifStatusFinal = 0;
+    }
+    if (drv == nullptr || drv->ivars == nullptr) {
+        return;
+    }
+    if (acefaceStatus != nullptr) {
+        *acefaceStatus = drv->ivars->acefaceStatus;
+    }
+    if (acefaceRet != nullptr) {
+        *acefaceRet = drv->ivars->acefaceRet;
+    }
+    if (frameCtrAfterStart != nullptr) {
+        *frameCtrAfterStart = drv->ivars->frameCtrAfterStart;
+    }
+    if (notifStatusFinal != nullptr) {
+        *notifStatusFinal = drv->ivars->notifStatusFinal;
     }
 }
 
@@ -565,32 +604,56 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
         }
         return;
     }
+    ivars->frameCtrAfterStart = hw.rd(kRegAxFrameCtr);
     ivars->bringupStage = 6;
 
-    // --- 7. connectDSPs ---
-    strlcpy(ivars->audioFailReason, "bringup:7-connectDSPs", sizeof(ivars->audioFailReason));
+    // --- 7. ACEFACE notification handshake (do not abort on timeout) ---
+    strlcpy(ivars->audioFailReason, "bringup:7-aceface", sizeof(ivars->audioFailReason));
+    {
+        uint32_t aceStatus = 0;
+        ret = hw.acefaceHandshake(&aceStatus);
+        ivars->acefaceStatus = aceStatus;
+        ivars->acefaceRet = (uint32_t)ret;
+        if (ret == kIOReturnNoDevice) {
+            // Link lost is fatal; timeouts are recorded and bring-up continues.
+            strlcpy(ivars->audioFailReason, "link-lost:7-aceface",
+                    sizeof(ivars->audioFailReason));
+            return;
+        }
+        if (ret != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloDriver: acefaceHandshake ret=0x%x status=0x%08x (continuing)",
+                   ret, aceStatus);
+            strlcpy(ivars->audioFailReason, "bringup:7-aceface-timeout",
+                    sizeof(ivars->audioFailReason));
+        }
+    }
+    ivars->bringupStage = 7;
+
+    // --- 8. connectDSPs ---
+    strlcpy(ivars->audioFailReason, "bringup:8-connectDSPs", sizeof(ivars->audioFailReason));
     ret = hw.connectDSPs(ivars->cmdRings, ivars->numDsps);
     if (ret != kIOReturnSuccess) {
         if (ret == kIOReturnNoDevice) {
-            strlcpy(ivars->audioFailReason, "link-lost:7-connectDSPs",
+            strlcpy(ivars->audioFailReason, "link-lost:8-connectDSPs",
                     sizeof(ivars->audioFailReason));
         } else {
-            strlcpy(ivars->audioFailReason, "bringup:7-connectDSPs-fail",
+            strlcpy(ivars->audioFailReason, "bringup:8-connectDSPs-fail",
                     sizeof(ivars->audioFailReason));
         }
         return;
     }
-    ivars->bringupStage = 7;
+    ivars->bringupStage = 8;
 
-    // --- 8. dmaResetPulse + re-program every cmd ring ---
-    strlcpy(ivars->audioFailReason, "bringup:8-dmaPulse", sizeof(ivars->audioFailReason));
+    // --- 9. dmaResetPulse + re-program every cmd ring ---
+    strlcpy(ivars->audioFailReason, "bringup:9-dmaPulse", sizeof(ivars->audioFailReason));
     ret = hw.dmaResetPulse();
     if (ret != kIOReturnSuccess) {
         if (ret == kIOReturnNoDevice) {
-            strlcpy(ivars->audioFailReason, "link-lost:8-dmaPulse",
+            strlcpy(ivars->audioFailReason, "link-lost:9-dmaPulse",
                     sizeof(ivars->audioFailReason));
         } else {
-            strlcpy(ivars->audioFailReason, "bringup:8-dmaPulse-fail",
+            strlcpy(ivars->audioFailReason, "bringup:9-dmaPulse-fail",
                     sizeof(ivars->audioFailReason));
         }
         return;
@@ -599,53 +662,57 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
         ret = hw.ringProgram(ApolloHW::dspBank(i), &ivars->cmdRings[i]);
         if (ret != kIOReturnSuccess) {
             if (ret == kIOReturnNoDevice) {
-                strlcpy(ivars->audioFailReason, "link-lost:8-dmaPulse",
+                strlcpy(ivars->audioFailReason, "link-lost:9-dmaPulse",
                         sizeof(ivars->audioFailReason));
             } else {
-                strlcpy(ivars->audioFailReason, "bringup:8-reprogram-fail",
+                strlcpy(ivars->audioFailReason, "bringup:9-reprogram-fail",
                         sizeof(ivars->audioFailReason));
             }
             return;
         }
     }
-    ivars->bringupStage = 8;
+    ivars->bringupStage = 9;
 
-    // --- 9. setClockAfterTransport(48kHz) ---
-    strlcpy(ivars->audioFailReason, "bringup:9-clock", sizeof(ivars->audioFailReason));
+    // --- 10. setClockAfterTransport(48kHz) ---
+    strlcpy(ivars->audioFailReason, "bringup:10-clock", sizeof(ivars->audioFailReason));
     ret = hw.setClockAfterTransport(2);
     if (ret != kIOReturnSuccess) {
         if (ret == kIOReturnNoDevice) {
-            strlcpy(ivars->audioFailReason, "link-lost:9-clock",
+            strlcpy(ivars->audioFailReason, "link-lost:10-clock",
                     sizeof(ivars->audioFailReason));
         } else {
-            strlcpy(ivars->audioFailReason, "bringup:9-clock-fail",
+            strlcpy(ivars->audioFailReason, "bringup:10-clock-fail",
                     sizeof(ivars->audioFailReason));
         }
         return;
     }
-    ivars->bringupStage = 9;
+    ivars->bringupStage = 10;
 
-    // --- 10. samplePos twice with 20 ms gap ---
-    strlcpy(ivars->audioFailReason, "bringup:10-samplePos", sizeof(ivars->audioFailReason));
+    // --- 11. samplePos twice with 20 ms gap ---
+    strlcpy(ivars->audioFailReason, "bringup:11-samplePos", sizeof(ivars->audioFailReason));
     ivars->samplePosA = hw.samplePos();
     if (ivars->samplePosA == 0xFFFFFFFFu) {
-        strlcpy(ivars->audioFailReason, "link-lost:10-samplePos",
+        strlcpy(ivars->audioFailReason, "link-lost:11-samplePos",
                 sizeof(ivars->audioFailReason));
         return;
     }
     IOSleep(20);
     ivars->samplePosB = hw.samplePos();
     if (ivars->samplePosB == 0xFFFFFFFFu) {
-        strlcpy(ivars->audioFailReason, "link-lost:10-samplePos",
+        strlcpy(ivars->audioFailReason, "link-lost:11-samplePos",
                 sizeof(ivars->audioFailReason));
         return;
     }
-    ivars->bringupStage = 10;
+    ivars->bringupStage = 11;
+    ivars->notifStatusFinal = hw.rd(hw.notif(kNotifOffStatus));
 
     strlcpy(ivars->audioFailReason, "bringup:ok", sizeof(ivars->audioFailReason));
     os_log(OS_LOG_DEFAULT,
-           "ApolloDriver: bringup:ok samplePosA=0x%x samplePosB=0x%x stage=%u",
-           ivars->samplePosA, ivars->samplePosB, ivars->bringupStage);
+           "ApolloDriver: bringup:ok samplePosA=0x%x samplePosB=0x%x stage=%u "
+           "aceface=0x%x/0x%x frameCtr=0x%x notif=0x%x",
+           ivars->samplePosA, ivars->samplePosB, ivars->bringupStage,
+           ivars->acefaceStatus, ivars->acefaceRet,
+           ivars->frameCtrAfterStart, ivars->notifStatusFinal);
 }
 
 kern_return_t
@@ -779,6 +846,8 @@ IMPL(ApolloDriver, Start)
         if (deviceName) {
             dev->SetName(deviceName.get());
         }
+        // Thunderbolt so macOS Sound settings show the correct transport type.
+        (void)dev->SetTransportType(IOUserAudioTransportType::Thunderbolt);
 
         auto stream = IOUserAudioStream::Create(this,
                                                 IOUserAudioStreamDirection::Output,

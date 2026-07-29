@@ -104,6 +104,11 @@ struct ApolloDiag {
         UInt32, UInt32, UInt32, UInt32
     ) = (0, 0, 0, 0, 0, 0, 0, 0)
     var bankShiftUsed: UInt32 = 0
+    // ACEFACE / post-start diag (append at END — keep in sync with ApolloShared.h)
+    var acefaceStatus: UInt32 = 0
+    var acefaceRet: UInt32 = 0
+    var frameCtrAfterStart: UInt32 = 0
+    var notifStatusFinal: UInt32 = 0
 }
 
 private let kApolloDiagGet: UInt32 = 0
@@ -237,6 +242,10 @@ func main() {
             print(String(format: "notif[0x%04X]=0x%08x", addr, v))
         }
     }
+    print("acefaceStatus=0x\(String(diag.acefaceStatus, radix: 16))")
+    print("acefaceRet=0x\(String(diag.acefaceRet, radix: 16))")
+    print("frameCtrAfterStart=0x\(String(diag.frameCtrAfterStart, radix: 16))")
+    print("notifStatusFinal=0x\(String(diag.notifStatusFinal, radix: 16))")
 }
 
 main()

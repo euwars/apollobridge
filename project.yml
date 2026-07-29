@@ -54,6 +54,9 @@ targets:
       PRODUCT_NAME: com.nazifi.apollodrv.driver
       SDKROOT: driverkit
       DRIVERKIT_DEPLOYMENT_TARGET: "24.0"
+      ARCHS: arm64e
+      VALID_ARCHS: arm64e
+      ONLY_ACTIVE_ARCH: NO
       INFOPLIST_FILE: Driver/Info.plist
       CODE_SIGN_ENTITLEMENTS: Driver/ApolloDriver.entitlements
       CODE_SIGNING_ALLOWED: YES

@@ -4,10 +4,10 @@
 #pragma once
 
 #include <stdint.h>
-#include <mach/kern_return.h>
+#include <DriverKit/IOReturn.h>
 
-// Key BAR0 offsets from PORTING-NOTES. AX block members without an exact
-// offset there use natural 0x2240-block order — VERIFY against ua_apollo.h.
+// Key BAR0 offsets. All AX-block offsets below were cross-checked against the
+// Linux ua_apollo.h definitions and match exactly.
 static constexpr uint32_t kRegSerialBase  = 0x0020;
 static constexpr uint32_t kRegFpgaRev     = 0x2218;
 static constexpr uint32_t kRegExtCaps     = 0x2234;
@@ -18,16 +18,16 @@ static constexpr uint32_t kRegTransport   = 0x2220;
 static constexpr uint32_t kRegIsrHi       = 0x2264;
 static constexpr uint32_t kRegImrHi       = 0x2268;
 
-static constexpr uint32_t kRegAxBufSize   = 0x2240; // VERIFY against ua_apollo.h
+static constexpr uint32_t kRegAxBufSize   = 0x2240; // verified vs ua_apollo.h
 static constexpr uint32_t kRegAxSamplePos = 0x2244; // PORTING-NOTES
-static constexpr uint32_t kRegAxControl   = 0x2248; // VERIFY against ua_apollo.h
-static constexpr uint32_t kRegAxP2pRoute  = 0x224C; // VERIFY against ua_apollo.h
-static constexpr uint32_t kRegAxPlayCh    = 0x2250; // VERIFY against ua_apollo.h
-static constexpr uint32_t kRegAxFrameCtr  = 0x2254; // VERIFY against ua_apollo.h
-static constexpr uint32_t kRegAxFrameCfg  = 0x2258; // VERIFY against ua_apollo.h
-static constexpr uint32_t kRegAxRecCh     = 0x225C; // VERIFY against ua_apollo.h
+static constexpr uint32_t kRegAxControl   = 0x2248; // verified vs ua_apollo.h
+static constexpr uint32_t kRegAxP2pRoute  = 0x224C; // verified vs ua_apollo.h
+static constexpr uint32_t kRegAxPlayCh    = 0x2250; // verified vs ua_apollo.h
+static constexpr uint32_t kRegAxFrameCtr  = 0x2254; // verified vs ua_apollo.h
+static constexpr uint32_t kRegAxFrameCfg  = 0x2258; // verified vs ua_apollo.h
+static constexpr uint32_t kRegAxRecCh     = 0x225C; // verified vs ua_apollo.h
 static constexpr uint32_t kRegAxConnect   = 0x2260; // PORTING-NOTES
-static constexpr uint32_t kRegAxDmaBlksz  = 0x226C; // VERIFY against ua_apollo.h
+static constexpr uint32_t kRegAxDmaBlksz  = 0x226C; // verified vs ua_apollo.h
 static constexpr uint32_t kRegAxTimerCfg  = 0x2270; // PORTING-NOTES
 static constexpr uint32_t kRegAxFence     = 0x22C0; // fence-read
 

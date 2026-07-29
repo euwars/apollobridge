@@ -13,11 +13,11 @@
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
-	<string>KEXT</string>
+	<string>DEXT</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>1.1</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>IOKitPersonalities</key>
 	<dict>
 		<key>ApolloDriver</key>
@@ -26,15 +26,19 @@
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>IOClass</key>
 			<string>IOUserService</string>
+			<key>IOMatchCategory</key>
+			<string>com.nazifi.apollodrv.driver</string>
+			<key>IOPCIPrimaryMatch</key>
+			<string>0x00021a00</string>
+			<key>IOPCITunnelCompatible</key>
+			<true/>
+			<key>IOProbeScore</key>
+			<integer>100000</integer>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
 			<key>IOUserClass</key>
 			<string>ApolloDriver</string>
 			<key>IOUserServerName</key>
-			<string>com.nazifi.apollodrv.driver</string>
-			<key>IOProviderClass</key>
-			<string>IOPCIDevice</string>
-			<key>IOPCIPrimaryMatch</key>
-			<string>0x00021a00</string>
-			<key>IOMatchCategory</key>
 			<string>com.nazifi.apollodrv.driver</string>
 		</dict>
 	</dict>

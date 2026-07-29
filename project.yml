@@ -1,0 +1,67 @@
+name: ApolloDriver
+options:
+  bundleIdPrefix: com.nazifi
+  createIntermediateGroups: true
+  deploymentTarget:
+    macOS: "26.0"
+    DriverKit: "24.0"
+
+settings:
+  DEVELOPMENT_TEAM: J5UK95DSK5
+  CODE_SIGN_STYLE: Manual
+  CODE_SIGN_IDENTITY: "Apple Development"
+  OTHER_CODE_SIGN_FLAGS: "--timestamp=none"
+
+targets:
+  ApolloInstaller:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Installer
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollodrv.app
+      PRODUCT_NAME: ApolloInstaller
+      INFOPLIST_FILE: Installer/Info.plist
+      CODE_SIGN_ENTITLEMENTS: Installer/ApolloInstaller.entitlements
+      CODE_SIGNING_ALLOWED: YES
+      CODE_SIGN_STYLE: Manual
+      DEVELOPMENT_TEAM: J5UK95DSK5
+      CODE_SIGN_IDENTITY: "Apple Development"
+      OTHER_CODE_SIGN_FLAGS: "--timestamp=none"
+      LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+      SWIFT_VERSION: "5.0"
+      GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - target: com.nazifi.apollodrv.driver
+        embed: true
+        codeSign: true
+
+  com.nazifi.apollodrv.driver:
+    type: driver-extension
+    platform: DriverKit
+    deploymentTarget: "24.0"
+    sources:
+      - path: Driver
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nazifi.apollodrv.driver
+      PRODUCT_NAME: com.nazifi.apollodrv.driver
+      SDKROOT: driverkit
+      INFOPLIST_FILE: Driver/Info.plist
+      CODE_SIGN_ENTITLEMENTS: Driver/ApolloDriver.entitlements
+      CODE_SIGNING_ALLOWED: YES
+      CODE_SIGN_STYLE: Manual
+      DEVELOPMENT_TEAM: J5UK95DSK5
+      CODE_SIGN_IDENTITY: "Apple Development"
+      OTHER_CODE_SIGN_FLAGS: "--timestamp=none"
+      GENERATE_INFOPLIST_FILE: NO
+      CURRENT_PROJECT_VERSION: 1
+      MARKETING_VERSION: "1.0"
+      CLANG_CXX_LANGUAGE_STANDARD: "gnu++20"
+      CLANG_ENABLE_MODULES: YES

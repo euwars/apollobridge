@@ -1,0 +1,19 @@
+#ifndef ApolloDriver_h
+#define ApolloDriver_h
+
+#include <DriverKit/IOService.iig>
+
+class ApolloDriver: public IOService
+{
+public:
+    virtual bool
+    init(void) override;
+
+    virtual kern_return_t
+    Start(IOService * provider) override;
+
+    virtual kern_return_t
+    Stop(IOService * provider) override;
+};
+
+#endif /* ApolloDriver_h */

@@ -8,10 +8,14 @@
 #include <DriverKit/IOLib.h>
 #include <DriverKit/IOMemoryDescriptor.h>
 #include <string.h>
+#include <stdio.h>
 
 static constexpr uint64_t kPageSize     = 4096;
 static constexpr uint32_t kMaxSegPages  = 1024;
+static constexpr uint32_t kMaxSegCap    = 8192;
 static constexpr uint64_t kMaxDmaAddr   = 0x100000000ULL; // 4 GiB
+
+char gApolloDMALastError[128] = {0};
 
 void
 apolloDMAFree(ApolloDMABuffer *buf)
@@ -38,13 +42,16 @@ apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out)
     IOBufferMemoryDescriptor *md = nullptr;
     IODMACommand *dma = nullptr;
     IOAddressSegment range = {};
-    IOAddressSegment segments[1024];
+    IOAddressSegment *segments = nullptr;
+    uint32_t capacity = 0;
     uint32_t prepSegCount = 0;
     uint64_t flags = 0;
     uint32_t pageCount = 0;
     uint32_t outCount = 0;
 
     if (pci == nullptr || out == nullptr || byteLength == 0) {
+        snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                 "bad arg pci=%p out=%p len=%llu", pci, out, byteLength);
         return kIOReturnBadArgument;
     }
 
@@ -53,12 +60,16 @@ apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out)
     ret = IOBufferMemoryDescriptor::Create(kIOMemoryDirectionInOut, byteLength,
                                            kPageSize, &md);
     if (ret != kIOReturnSuccess || md == nullptr) {
+        snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                 "Create ret=0x%x", ret);
         os_log(OS_LOG_DEFAULT, "ApolloDMA: Create failed: 0x%x", ret);
         return (ret != kIOReturnSuccess) ? ret : kIOReturnNoMemory;
     }
 
     ret = md->SetLength(byteLength);
     if (ret != kIOReturnSuccess) {
+        snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                 "SetLength ret=0x%x", ret);
         os_log(OS_LOG_DEFAULT, "ApolloDMA: SetLength failed: 0x%x", ret);
         md->release();
         return ret;
@@ -66,6 +77,8 @@ apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out)
 
     ret = md->GetAddressRange(&range);
     if (ret != kIOReturnSuccess || range.address == 0 || range.length < byteLength) {
+        snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                 "GetAddressRange ret=0x%x", ret);
         os_log(OS_LOG_DEFAULT, "ApolloDMA: GetAddressRange failed: 0x%x", ret);
         md->release();
         return (ret != kIOReturnSuccess) ? ret : kIOReturnNoMemory;
@@ -79,6 +92,8 @@ apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out)
 
     ret = IODMACommand::Create(pci, kIODMACommandCreateNoOptions, &spec, &dma);
     if (ret != kIOReturnSuccess || dma == nullptr) {
+        snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                 "IODMACommand::Create ret=0x%x", ret);
         os_log(OS_LOG_DEFAULT, "ApolloDMA: IODMACommand::Create failed: 0x%x", ret);
         md->release();
         return (ret != kIOReturnSuccess) ? ret : kIOReturnNoMemory;
@@ -88,16 +103,59 @@ apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out)
     if (pageCount == 0) {
         pageCount = 1;
     }
-    if (pageCount > kMaxSegPages) {
-        pageCount = kMaxSegPages;
+
+    capacity = pageCount;
+    segments = IONewZero(IOAddressSegment, capacity);
+    if (segments == nullptr) {
+        snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                 "IONewZero segs fail cap=%u", capacity);
+        dma->release();
+        md->release();
+        return kIOReturnNoMemory;
     }
 
-    prepSegCount = pageCount;
-    memset(segments, 0, sizeof(segments));
+    prepSegCount = capacity;
     ret = dma->PrepareForDMA(kIODMACommandPrepareForDMANoOptions, md, 0, byteLength,
                              &flags, &prepSegCount, segments);
+    os_log(OS_LOG_DEFAULT,
+           "ApolloDMA: PrepareForDMA attempt1 ret=0x%x cap=%u got=%u len=%llu",
+           ret, capacity, prepSegCount, byteLength);
+
+    if (ret == kIOReturnOverrun) {
+        uint32_t returnedCount = prepSegCount;
+        uint32_t newCap = capacity * 4;
+        if (returnedCount > newCap) {
+            newCap = returnedCount;
+        }
+        if (newCap > kMaxSegCap) {
+            newCap = kMaxSegCap;
+        }
+
+        IOSafeDeleteNULL(segments, IOAddressSegment, capacity);
+        capacity = newCap;
+        segments = IONewZero(IOAddressSegment, capacity);
+        if (segments == nullptr) {
+            snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                     "IONewZero segs retry fail cap=%u", capacity);
+            dma->release();
+            md->release();
+            return kIOReturnNoMemory;
+        }
+
+        prepSegCount = capacity;
+        ret = dma->PrepareForDMA(kIODMACommandPrepareForDMANoOptions, md, 0, byteLength,
+                                 &flags, &prepSegCount, segments);
+        os_log(OS_LOG_DEFAULT,
+               "ApolloDMA: PrepareForDMA attempt2 ret=0x%x cap=%u got=%u len=%llu",
+               ret, capacity, prepSegCount, byteLength);
+    }
+
     if (ret != kIOReturnSuccess) {
+        snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                 "PrepareForDMA ret=0x%x cap=%u got=%u len=%llu",
+                 ret, capacity, prepSegCount, byteLength);
         os_log(OS_LOG_DEFAULT, "ApolloDMA: PrepareForDMA failed: 0x%x", ret);
+        IOSafeDeleteNULL(segments, IOAddressSegment, capacity);
         dma->release();
         md->release();
         return ret;
@@ -111,9 +169,12 @@ apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out)
         for (uint64_t off = 0; off < len && outCount < kMaxSegPages; off += kPageSize) {
             uint64_t pageAddr = addr + off;
             if (pageAddr >= kMaxDmaAddr) {
+                snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+                         "addr>4G page=%u addr=0x%llx", outCount, pageAddr);
                 os_log(OS_LOG_DEFAULT,
                        "ApolloDMA: address 0x%llx exceeds 32-bit DMA (page %u)",
                        pageAddr, outCount);
+                IOSafeDeleteNULL(segments, IOAddressSegment, capacity);
                 dma->CompleteDMA(kIODMACommandCompleteDMANoOptions);
                 dma->release();
                 md->release();
@@ -129,11 +190,14 @@ apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out)
     out->length   = byteLength;
     out->segCount = outCount;
 
+    snprintf(gApolloDMALastError, sizeof(gApolloDMALastError),
+             "ok segs=%u pages=%u", prepSegCount, outCount);
     os_log(OS_LOG_DEFAULT,
            "ApolloDMA: allocated length=%llu segCount=%u page0=0x%llx page1=0x%llx",
            byteLength, outCount,
            outCount > 0 ? out->segAddrs[0] : 0ULL,
            outCount > 1 ? out->segAddrs[1] : 0ULL);
 
+    IOSafeDeleteNULL(segments, IOAddressSegment, capacity);
     return kIOReturnSuccess;
 }

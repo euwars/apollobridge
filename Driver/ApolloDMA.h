@@ -18,5 +18,8 @@ struct ApolloDMABuffer {
     uint32_t                  segCount;
 };
 
+// Last DMA failure/success breadcrumb (visible without os_log).
+extern char gApolloDMALastError[128];
+
 kern_return_t apolloDMAAlloc(IOPCIDevice *pci, uint64_t byteLength, ApolloDMABuffer *out);
 void          apolloDMAFree(ApolloDMABuffer *buf);

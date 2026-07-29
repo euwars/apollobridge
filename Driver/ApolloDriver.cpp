@@ -722,8 +722,9 @@ IMPL(ApolloDriver, Start)
         ret = apolloDMAAlloc(ivars->pciDevice, kRingBytes, &ivars->playBuf);
         if (ret != kIOReturnSuccess || ivars->playBuf.md == nullptr) {
             os_log(OS_LOG_DEFAULT, "ApolloDriver: play ring alloc failed: 0x%x", ret);
-            strlcpy(ivars->audioFailReason, "play ring alloc failed",
-                    sizeof(ivars->audioFailReason));
+            snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
+                     "play ring alloc failed ret=0x%x md=%d", ret,
+                     ivars->playBuf.md != nullptr);
             break;
         }
 

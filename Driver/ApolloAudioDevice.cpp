@@ -21,6 +21,11 @@ static constexpr uint32_t kRingChannels = 8;
 static constexpr uint32_t kSampleRate = 48000;
 static constexpr uint64_t kTimerIntervalNs = 5ull * 1000ull * 1000ull; // 5 ms
 static constexpr uint32_t kUnityScaleQ15 = 32768u;
+// HAL must stay this many frames ahead of the DMA read head. Timestamps are
+// sampled on a 5 ms timer, so the HAL's idea of the read position can be a
+// full timer period + scheduling jitter stale; without this margin the
+// hardware occasionally reads frames before they land (tiny crackles).
+static constexpr uint32_t kOutputSafetyOffsetFrames = 256; // ~5.3 ms @ 48k
 
 // Single-device owner for ApolloVolumeControl HandleChange* callbacks.
 static ApolloAudioDevice *sVolumeOwner = nullptr;
@@ -102,6 +107,11 @@ ApolloAudioDevice::init(IOUserAudioDriver *in_driver,
 
     ivars->volumeScale = 1.0f;
     ivars->volumeScaleQ15 = kUnityScaleQ15;
+
+    kern_return_t sret = SetOutputSafetyOffset(kOutputSafetyOffsetFrames);
+    if (sret != kIOReturnSuccess) {
+        os_log(OS_LOG_DEFAULT, "ApolloAudio: SetOutputSafetyOffset failed: 0x%x", sret);
+    }
 
     // Output volume control (macOS Sound / AMS slider) + RT gain on WriteEnd.
     {

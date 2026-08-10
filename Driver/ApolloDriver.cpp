@@ -629,14 +629,17 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
     for (uint32_t i = 0; i < ivars->numDsps; i++) {
         uint64_t bytes = (i == 0) ? (4ull * kPageBytes) : (uint64_t)kPageBytes;
         uint32_t pages = (i == 0) ? 4u : 1u;
-        ret = apolloDMAAlloc(ivars->pciDevice, bytes, &ivars->cmdRingBufs[i]);
-        if (ret != kIOReturnSuccess || ivars->cmdRingBufs[i].cpu == nullptr ||
-            ivars->cmdRingBufs[i].segCount < pages) {
-            os_log(OS_LOG_DEFAULT, "ApolloDriver: cmd ring %u alloc failed: 0x%x",
-                   i, ret);
-            snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
-                     "cmd%u:%s", i, gApolloDMALastError);
-            return;
+        // Reuse on bring-up re-run (post-reset recovery): host pages survive.
+        if (ivars->cmdRingBufs[i].md == nullptr) {
+            ret = apolloDMAAlloc(ivars->pciDevice, bytes, &ivars->cmdRingBufs[i]);
+            if (ret != kIOReturnSuccess || ivars->cmdRingBufs[i].cpu == nullptr ||
+                ivars->cmdRingBufs[i].segCount < pages) {
+                os_log(OS_LOG_DEFAULT, "ApolloDriver: cmd ring %u alloc failed: 0x%x",
+                       i, ret);
+                snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
+                         "cmd%u:%s", i, gApolloDMALastError);
+                return;
+            }
         }
         fillCmdRing(&ivars->cmdRings[i], &ivars->cmdRingBufs[i], pages);
     }
@@ -653,13 +656,15 @@ RunHardwareBringup(ApolloDriver_IVars *ivars)
     }
     os_log(OS_LOG_DEFAULT, "ApolloDriver: playBuf segs=%u",
            ivars->playBuf.segCount);
-    ret = apolloDMAAlloc(ivars->pciDevice, kRingBytes, &ivars->recBuf);
-    if (ret != kIOReturnSuccess || ivars->recBuf.segCount < 1) {
-        os_log(OS_LOG_DEFAULT, "ApolloDriver: rec ring alloc failed: 0x%x segs=%u",
-               ret, ivars->recBuf.segCount);
-        snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
-                 "rec:%s", gApolloDMALastError);
-        return;
+    if (ivars->recBuf.md == nullptr) {
+        ret = apolloDMAAlloc(ivars->pciDevice, kRingBytes, &ivars->recBuf);
+        if (ret != kIOReturnSuccess || ivars->recBuf.segCount < 1) {
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: rec ring alloc failed: 0x%x segs=%u",
+                   ret, ivars->recBuf.segCount);
+            snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
+                     "rec:%s", gApolloDMALastError);
+            return;
+        }
     }
     os_log(OS_LOG_DEFAULT, "ApolloDriver: recBuf segs=%u",
            ivars->recBuf.segCount);
@@ -1046,6 +1051,49 @@ IMPL(ApolloDriver, Start)
 
         // Make-or-break: full hardware bring-up so DMA actually streams.
         RunHardwareBringup(ivars);
+
+        // Warm-wedge recovery. After an abrupt driver restart the firmware can
+        // stop consuming notification writes: bring-up "succeeds" but ACEFACE
+        // never acks and SAMPLE_POS freezes (ring engine stays gated). The only
+        // documented cure is a cold boot; PCI reset is the software substitute.
+        bool linkLost =
+            (strncmp(ivars->audioFailReason, "link-lost", 9) == 0);
+        if (!linkLost &&
+            (ivars->bringupStage < 11 ||
+             ivars->acefaceRet != (uint32_t)kIOReturnSuccess)) {
+            os_log(OS_LOG_DEFAULT,
+                   "ApolloDriver: ring engine gated (aceface=0x%x pos=0x%x/0x%x), "
+                   "attempting PCI reset",
+                   ivars->acefaceRet, ivars->samplePosA, ivars->samplePosB);
+            kern_return_t rretFlr =
+                ivars->pciDevice->Reset(kIOPCIDeviceResetTypeFunctionReset, 0);
+            kern_return_t rret = rretFlr;
+            kern_return_t rretHot = kIOReturnSuccess;
+            if (rret != kIOReturnSuccess) {
+                rretHot = ivars->pciDevice->Reset(kIOPCIDeviceResetTypeHotReset, 0);
+                rret = rretHot;
+            }
+            os_log(OS_LOG_DEFAULT, "ApolloDriver: PCI reset ret=0x%x", rret);
+            if (rret == kIOReturnSuccess && ivars->barBase != 0) {
+                // Firmware reboots after reset; wait for sane BAR reads.
+                volatile uint32_t *bar =
+                    (volatile uint32_t *)(uintptr_t)ivars->barBase;
+                for (uint32_t i = 0; i < 200; i++) {
+                    uint32_t rev = bar[kRegFpgaRev / 4];
+                    if (rev != 0 && rev != 0xFFFFFFFFu) {
+                        break;
+                    }
+                    IOSleep(100);
+                }
+                IOSleep(2000);
+                RunHardwareBringup(ivars);
+            }
+            // Prefix diag string with reset outcome (no dext logs persist).
+            char prev[96];
+            strlcpy(prev, ivars->audioFailReason, sizeof(prev));
+            snprintf(ivars->audioFailReason, sizeof(ivars->audioFailReason),
+                     "rst:flr=0x%x hot=0x%x %s", rretFlr, rretHot, prev);
+        }
     } while (0);
 
     RegisterService();
